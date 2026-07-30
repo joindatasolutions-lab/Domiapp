@@ -22,7 +22,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  ci-build:
+    name: ci-build
     runs-on: ubuntu-latest
     env:
       VITE_API_TARGET: production
