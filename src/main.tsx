@@ -737,6 +737,17 @@ function normalizedDeliveryStatus(value?: string | null) {
   return 'pendiente'
 }
 
+function normalizedHistorialStatus(value?: string | null): HistorialStatusFilter {
+  const normalized = String(value ?? '').toLowerCase().trim().replace(/[\s-]+/g, '_')
+
+  if (normalized.includes('reasign')) return 'reasignado'
+  if (normalized.includes('cancel')) return 'cancelado'
+  if (normalized.includes('novedad') || normalized.includes('no_entregado')) return 'con_novedad'
+  if (normalized.includes('entreg')) return 'entregado'
+
+  return 'entregado'
+}
+
 function detailStatusLabel(value?: string | null) {
   const status = normalizedDeliveryStatus(value)
 
@@ -1026,7 +1037,7 @@ function AvailableOrdersScreen({
   const [historialPeriodo, setHistorialPeriodo] = useState<HistorialPeriodo>('mes')
   const [historialStatusFilter, setHistorialStatusFilter] = useState<HistorialStatusFilter>('todos')
   const [historialSearchTerm, setHistorialSearchTerm] = useState('')
-  const [historialDateFilter, setHistorialDateFilter] = useState(todayInputValue)
+  const [historialDateFilter, setHistorialDateFilter] = useState('')
   const [historialRefreshKey, setHistorialRefreshKey] = useState(0)
   const [selectedDate, setSelectedDate] = useState(todayInputValue)
   const [showAllDates, setShowAllDates] = useState(false)
@@ -1814,13 +1825,13 @@ function AvailableOrdersScreen({
       dateOnly(pedido.fecha_asignacion) === historialDateFilter
     )
     : historialPedidos
-  const historialEntregadosCount = baseHistorialPedidos.filter((pedido) => pedido.estado_final === 'entregado').length
-  const historialConNovedadCount = baseHistorialPedidos.filter((pedido) => pedido.estado_final === 'con_novedad').length
-  const historialCanceladosCount = baseHistorialPedidos.filter((pedido) => pedido.estado_final === 'cancelado').length
-  const historialReasignadosCount = baseHistorialPedidos.filter((pedido) => pedido.estado_final === 'reasignado').length
+  const historialEntregadosCount = baseHistorialPedidos.filter((pedido) => normalizedHistorialStatus(pedido.estado_final) === 'entregado').length
+  const historialConNovedadCount = baseHistorialPedidos.filter((pedido) => normalizedHistorialStatus(pedido.estado_final) === 'con_novedad').length
+  const historialCanceladosCount = baseHistorialPedidos.filter((pedido) => normalizedHistorialStatus(pedido.estado_final) === 'cancelado').length
+  const historialReasignadosCount = baseHistorialPedidos.filter((pedido) => normalizedHistorialStatus(pedido.estado_final) === 'reasignado').length
   const filteredHistorialPedidos = historialStatusFilter === 'todos'
     ? baseHistorialPedidos
-    : baseHistorialPedidos.filter((pedido) => pedido.estado_final === historialStatusFilter)
+    : baseHistorialPedidos.filter((pedido) => normalizedHistorialStatus(pedido.estado_final) === historialStatusFilter)
 
   const toggleOrdersKpiFilter = (nextFilter: Exclude<OrdersKpiFilter, null>) => {
     if (activeTab === 'mis-pedidos' && nextFilter === 'entregados') {
@@ -2323,7 +2334,7 @@ function AvailableOrdersScreen({
                       <Package size={14} />
                       Zona: {pedido.zona || 'N/A'} | Barrio: {pedido.barrio || 'Sin barrio'}
                     </p>
-                    <div className="order-actions">
+                    <div className={activeTab === 'mis-pedidos' ? 'order-actions assigned-order-actions-row' : 'order-actions'}>
                       <span className="phone-chip">
                         <Phone size={13} />
                         {pedido.telefono_destinatario || 'Sin telefono'}
@@ -2344,16 +2355,30 @@ function AvailableOrdersScreen({
                         <div className="assigned-actions">
                           <strong className="order-status">{statusLabel}</strong>
                           {isAssigned ? (
-                            <button
-                              type="button"
-                              disabled={startingPedido === pedido.numero_pedido}
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                handleIniciarEntrega(pedido.numero_pedido)
-                              }}
-                            >
-                              {startingPedido === pedido.numero_pedido ? 'Iniciando...' : 'Iniciar entrega'}
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                className="return-action"
+                                disabled={returningPedido === pedido.numero_pedido}
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  handleDevolver(pedido.numero_pedido)
+                                }}
+                              >
+                                <ArrowLeft size={15} />
+                                {returningPedido === pedido.numero_pedido ? 'Devolviendo...' : 'Devolver'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={startingPedido === pedido.numero_pedido}
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  handleIniciarEntrega(pedido.numero_pedido)
+                                }}
+                              >
+                                {startingPedido === pedido.numero_pedido ? 'Iniciando...' : 'Iniciar entrega'}
+                              </button>
+                            </>
                           ) : null}
                           {isOnWay ? (
                             <button
@@ -2652,7 +2677,10 @@ function AvailableOrdersScreen({
                   key={filter.value}
                   type="button"
                   className={historialPeriodo === filter.value ? 'active' : undefined}
-                  onClick={() => setHistorialPeriodo(filter.value)}
+                  onClick={() => {
+                    setHistorialPeriodo(filter.value)
+                    setHistorialDateFilter('')
+                  }}
                 >
                   {filter.label}
                 </button>
@@ -2725,7 +2753,7 @@ function AvailableOrdersScreen({
               <div className="history-list">
                 {filteredHistorialPedidos.length ? (
                   filteredHistorialPedidos.map((pedido) => {
-                    const estadoFinal = pedido.estado_final || 'entregado'
+                    const estadoFinal = normalizedHistorialStatus(pedido.estado_final)
                     const estadoLabel = HISTORIAL_ESTADO_LABEL[estadoFinal] || estadoFinal
                     const evidenceUrl = pedido.evidencia_entrega_url || pedido.evidencia_firma_url
                     const detailText = pedido.novedad || pedido.observaciones
