@@ -53,6 +53,7 @@ type NovedadEstado = 'abierta' | 'resuelta' | 'cancelada' | 'todas'
 type HistorialStatusFilter = 'todos' | 'entregado' | 'con_novedad' | 'cancelado' | 'reasignado'
 type ResolveNovedadAction = 'entregar' | 'reintentar' | 'devolver'
 type OrdersKpiFilter = 'disponibles' | 'asignados' | 'en_ruta' | 'entregados' | null
+type VisualOrderStatus = 'disponible' | 'por_recoger' | 'en_camino' | 'entregado'
 
 interface TenantInfo {
   empresa_id?: number | null
@@ -234,7 +235,7 @@ const RESOLVE_NOVEDAD_ACTIONS: {
   {
     value: 'reintentar',
     label: 'Reintentar entrega',
-    description: 'El pedido vuelve a Mis pedidos para continuar la ruta.',
+    description: 'El pedido vuelve a Mis entregas para continuar la entrega.',
     solucion: 'Cliente contactado, se reintentará la entrega',
     nuevo_estado_pedido: 'asignado'
   },
@@ -625,6 +626,31 @@ function formatDateControl(value: string) {
   return day && month && year ? `${day}-${month}-${year}` : value
 }
 
+function dateFromInputValue(value: string) {
+  const [year, month, day] = value.split('-').map(Number)
+  if (!year || !month || !day) return null
+
+  return new Date(year, month - 1, day)
+}
+
+function formatNaturalDate(value: string, includeWeekday = true) {
+  const date = dateFromInputValue(value)
+  if (!date) return value
+
+  return date.toLocaleDateString('es-CO', {
+    weekday: includeWeekday ? 'long' : undefined,
+    day: 'numeric',
+    month: 'long'
+  })
+}
+
+function formatCompactDate(value: string) {
+  if (!value) return ''
+  if (value === todayInputValue()) return `Hoy, ${formatNaturalDate(value, false)}`
+
+  return formatNaturalDate(value, false)
+}
+
 function formatTimeLabel(value?: string | null) {
   if (!value) return null
 
@@ -723,6 +749,30 @@ function detailStatusLabel(value?: string | null) {
   return 'Pendiente'
 }
 
+function visualOrderStatus(value?: string | null): VisualOrderStatus {
+  const status = normalizedDeliveryStatus(value)
+
+  if (status === 'entregado') return 'entregado'
+  if (status === 'en_ruta') return 'en_camino'
+  if (status === 'asignado') return 'por_recoger'
+
+  return 'disponible'
+}
+
+function visualStatusLabel(value?: string | null) {
+  const status = visualOrderStatus(value)
+
+  if (status === 'por_recoger') return 'Asignado'
+  if (status === 'en_camino') return 'En camino'
+  if (status === 'entregado') return 'Entregado'
+
+  return 'Disponible'
+}
+
+function pluralizePedidos(count: number, singular: string, plural: string) {
+  return `${count} ${count === 1 ? singular : plural}`
+}
+
 function deliveryStepIndex(value?: string | null) {
   const status = normalizedDeliveryStatus(value)
 
@@ -759,29 +809,6 @@ function pedidoNovedadInfo(pedido: PedidoDisponible) {
     motivo,
     descripcion,
     evidenciaFotoUrl
-  }
-}
-
-function historialPedidoToPedido(pedido: PedidoHistorial): PedidoDisponible {
-  return {
-    numero_pedido: pedido.numero_pedido,
-    destinatario: pedido.destinatario || pedido.cliente || 'Cliente sin nombre',
-    telefono_destinatario: pedido.telefono_destinatario || '',
-    arreglo: pedido.arreglo || 'Arreglo sin especificar',
-    imagen_arreglo: pedido.imagen_arreglo,
-    imagenes_arreglo: pedido.imagenes_arreglo,
-    direccion: pedido.direccion || 'Sin direccion',
-    barrio: pedido.barrio || 'Sin barrio',
-    zona: '',
-    hora_entrega: pedido.hora_entregado || '',
-    fecha_entrega: pedido.fecha_entrega || '',
-    estado_entrega: pedido.estado_final,
-    hora_asignado: pedido.hora_asignado,
-    fecha_asignacion: pedido.fecha_asignacion,
-    hora_entregado: pedido.hora_entregado,
-    fecha_entrega_real: pedido.fecha_entrega,
-    evidencia_foto_url: pedido.evidencia_entrega_url,
-    observaciones: pedido.observaciones
   }
 }
 
@@ -1012,6 +1039,7 @@ function AvailableOrdersScreen({
   const [startingPedido, setStartingPedido] = useState<number | null>(null)
   const [deliveringPedido, setDeliveringPedido] = useState<number | null>(null)
   const [selectedPedido, setSelectedPedido] = useState<PedidoDisponible | null>(null)
+  const [pedidoToAssign, setPedidoToAssign] = useState<PedidoDisponible | null>(null)
   const [routePedido, setRoutePedido] = useState<PedidoDisponible | null>(null)
   const [proofPedido, setProofPedido] = useState<PedidoDisponible | null>(null)
   const [proofPhotoUrl, setProofPhotoUrl] = useState<string | null>(null)
@@ -1032,6 +1060,7 @@ function AvailableOrdersScreen({
   const [profilePhotoPreviewUrl, setProfilePhotoPreviewUrl] = useState<string | null>(null)
   const [isUploadingProfilePhoto, setIsUploadingProfilePhoto] = useState(false)
   const [localPedidosEnCurso, setLocalPedidosEnCurso] = useState<PedidoDisponible[]>([])
+  const [showAssignRouteAction, setShowAssignRouteAction] = useState(false)
   const [routeOrder, setRouteOrder] = useState<string[]>([])
   const [dragState, setDragState] = useState<{ key: string; startY: number; currentY: number } | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -1219,6 +1248,7 @@ function AvailableOrdersScreen({
     setAssigningPedido(numeroPedido)
     setAssignError(null)
     setAssignSuccess(null)
+    setShowAssignRouteAction(false)
 
     try {
       const result = await asignarmePedido(session.access_token, numeroPedido, activeSucursalId)
@@ -1242,13 +1272,24 @@ function AvailableOrdersScreen({
         ])
       }
 
-      setAssignSuccess(result?.mensaje || 'Pedido asignado correctamente')
+      setAssignSuccess(result?.mensaje || 'Pedido agregado a Mis entregas')
+      setShowAssignRouteAction(true)
+      setPedidoToAssign(null)
       await loadOrders()
     } catch (err) {
       setAssignError(err instanceof Error ? err.message : 'No fue posible asignar el pedido')
     } finally {
       setAssigningPedido(null)
     }
+  }
+
+  const openAssignConfirmation = (pedido: PedidoDisponible) => {
+    if (assigningPedido === pedido.numero_pedido) return
+
+    setPedidoToAssign(pedido)
+    setAssignError(null)
+    setAssignSuccess(null)
+    setShowAssignRouteAction(false)
   }
 
   const handleDevolver = async (numeroPedido: number | null) => {
@@ -1622,12 +1663,9 @@ function AvailableOrdersScreen({
     return matchesDate && normalizedDeliveryStatus(pedido.estado_final) === 'entregado'
   })
   const entregadosKpiCount = entregadosHistorialPedidos.length
-  const entregadosVisiblesPedidos = entregadosHistorialPedidos.map(historialPedidoToPedido)
   const pedidosVisiblesPorFecha = activeTab === 'disponibles'
     ? disponiblesPorFecha
-    : ordersKpiFilter === 'entregados'
-    ? entregadosVisiblesPedidos
-    : misPedidosPorFecha
+    : misPedidosPorFecha.filter((pedido) => normalizedDeliveryStatus(pedido.estado_entrega) !== 'entregado')
   const noEntregadosPedidos = misPedidosPorFecha.filter((pedido) => {
     return normalizedDeliveryStatus(pedido.estado_entrega) === 'no_entregado'
   })
@@ -1691,12 +1729,63 @@ function AvailableOrdersScreen({
       return Number(firstPedido.numero_pedido ?? 0) - Number(secondPedido.numero_pedido ?? 0)
     })
     : filteredPedidos
-  const ordersEmptyMessage = (() => {
-    if (activeTab === 'disponibles') return 'No hay pedidos disponibles para esta fecha.'
-    if (ordersKpiFilter === 'en_ruta') return 'No tienes pedidos en camino para esta fecha.'
-    if (ordersKpiFilter === 'entregados') return 'No tienes pedidos entregados para esta fecha.'
+  const selectedDateLabel = showAllDates ? 'Todas las fechas' : formatNaturalDate(selectedDate)
+  const availableCountLabel = pluralizePedidos(disponiblesPorFecha.length, 'pedido disponible', 'pedidos disponibles')
+  const routePickupLabel = `${assignedPedidos.length} Asignados`
+  const routeOnWayLabel = `${enCaminoPedidos.length} En camino`
+  const routeDeliveredLabel = `${entregadosKpiCount} ${entregadosKpiCount === 1 ? 'Entregado' : 'Entregados'}`
+  const nextRouteAction = enCaminoPedidos[0] || assignedPedidos[0] || null
+  const ordersEmptyState = (() => {
+    if (searchTerm.trim()) {
+      return {
+        title: 'No encontramos ese pedido',
+        message: 'Revisa el numero, nombre, telefono, zona o direccion.',
+        actionLabel: 'Limpiar busqueda',
+        action: () => setSearchTerm('')
+      }
+    }
 
-    return 'No tienes pedidos asignados para esta fecha.'
+    if (activeTab === 'disponibles') {
+      return {
+        title: 'No hay pedidos disponibles por ahora',
+        message: 'Los pedidos nuevos apareceran aqui cuando esten listos para asignarse.',
+        actionLabel: 'Actualizar pedidos',
+        action: () => loadOrders()
+      }
+    }
+
+    if (ordersKpiFilter === 'en_ruta') {
+      return {
+        title: 'No tienes pedidos en camino',
+        message: 'Cuando inicies una entrega, aparecera aqui para seguirla rapido.',
+        actionLabel: 'Ver Mis entregas',
+        action: () => setOrdersKpiFilter(null)
+      }
+    }
+
+    if (ordersKpiFilter === 'entregados') {
+      return {
+        title: entregadosKpiCount === 1
+          ? '1 entrega confirmada'
+          : `${entregadosKpiCount} entregas confirmadas`,
+        message: 'Las entregas completadas salen de tu ruta y quedan guardadas en el historial.',
+        actionLabel: 'Ver historial',
+        action: () => {
+          setMainTab('historial')
+          setOrdersKpiFilter(null)
+        }
+      }
+    }
+
+    return {
+      title: showAllDates ? 'No tienes pedidos asignados' : 'No tienes ruta para este dia',
+      message: 'Toma un pedido disponible para empezar tu ruta de entrega.',
+      actionLabel: 'Ver disponibles',
+      action: () => {
+        setActiveTab('disponibles')
+        setOrdersKpiFilter(null)
+      }
+    }
   })()
   const routePlanPedidos = [...misPedidosPorFecha].sort((firstPedido, secondPedido) => {
     const firstIndex = routeOrder.indexOf(pedidoRouteKey(firstPedido))
@@ -1734,6 +1823,14 @@ function AvailableOrdersScreen({
     : baseHistorialPedidos.filter((pedido) => pedido.estado_final === historialStatusFilter)
 
   const toggleOrdersKpiFilter = (nextFilter: Exclude<OrdersKpiFilter, null>) => {
+    if (activeTab === 'mis-pedidos' && nextFilter === 'entregados') {
+      setMainTab('historial')
+      setHistorialStatusFilter('entregado')
+      setHistorialDateFilter(showAllDates ? '' : selectedDate)
+      setOrdersKpiFilter(null)
+      return
+    }
+
     setOrdersKpiFilter((currentFilter) => currentFilter === nextFilter ? null : nextFilter)
     setActiveTab(nextFilter === 'disponibles' ? 'disponibles' : 'mis-pedidos')
   }
@@ -1939,7 +2036,7 @@ function AvailableOrdersScreen({
         <section className="orders-hero">
           <div>
             <h1>Hola, {session.domiciliario.nombre_empleado.split(' ')[0]}</h1>
-            <p>Organiza tu ruta y gestiona tus entregas</p>
+            <p>{selectedDateLabel}</p>
           </div>
           {tenantLogoUrl ? (
             <img className="hero-tenant-logo" src={tenantLogoUrl} alt={tenantName} />
@@ -1955,7 +2052,7 @@ function AvailableOrdersScreen({
               setOrdersKpiFilter(null)
             }}
           >
-            Pedidos disponibles
+            Disponibles
           </button>
           <button
             type="button"
@@ -1965,9 +2062,58 @@ function AvailableOrdersScreen({
               setOrdersKpiFilter(null)
             }}
           >
-            Mis pedidos
+            Mis entregas
           </button>
         </nav>
+
+        {activeTab === 'disponibles' ? (
+          <section className="available-summary" aria-label="Resumen de pedidos disponibles">
+            <strong>{availableCountLabel}</strong>
+            <button
+              type="button"
+              className="orders-refresh-action"
+              disabled={isLoading}
+              onClick={() => loadOrders()}
+            >
+              <RefreshCw size={15} />
+              Actualizar
+            </button>
+          </section>
+        ) : (
+          <section className="route-focus" aria-label="Siguiente accion">
+            {nextRouteAction ? (
+            <>
+              <span><Navigation size={17} /></span>
+              <div>
+                <small>Proxima entrega</small>
+                <strong>Pedido #{nextRouteAction.numero_pedido}</strong>
+                <p>{nextRouteAction.barrio || nextRouteAction.direccion || 'Destino pendiente'} - {nextRouteAction.hora_entrega || 'Sin hora'}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (normalizedDeliveryStatus(nextRouteAction.estado_entrega) === 'en_ruta') {
+                    setRoutePedido(nextRouteAction)
+                    return
+                  }
+
+                  setSelectedPedido(nextRouteAction)
+                }}
+              >
+                Ver pedido
+              </button>
+            </>
+            ) : (
+            <>
+              <span><CheckCircle2 size={17} /></span>
+              <div>
+                <strong>Ruta al dia</strong>
+                <p>No tienes entregas pendientes en esta fecha.</p>
+              </div>
+            </>
+            )}
+          </section>
+        )}
 
         <section className="orders-toolbar">
           <label className="search-box">
@@ -1975,11 +2121,12 @@ function AvailableOrdersScreen({
             <span className="sr-only">Buscar pedido</span>
             <input
               type="search"
-              placeholder="Buscar pedido"
+              placeholder="Buscar por pedido, cliente, barrio o direccion"
               value={searchTerm}
               onChange={(event) => setSearchTerm(event.target.value)}
             />
           </label>
+          <div className="toolbar-row">
           <div className="date-pill">
             <CalendarDays size={17} />
             <button
@@ -1991,9 +2138,9 @@ function AvailableOrdersScreen({
                 } else {
                   dateInputRef.current?.click()
                 }
-              }}
-            >
-              {formatDateControl(selectedDate)}
+            }}
+          >
+              {showAllDates ? 'Todas las fechas' : formatCompactDate(selectedDate)}
             </button>
             <input
               ref={dateInputRef}
@@ -2006,69 +2153,72 @@ function AvailableOrdersScreen({
               }}
             />
           </div>
-          <button type="button" onClick={() => setShowAllDates(true)}>
-            Ver todos
-          </button>
           <button
             type="button"
-            className="orders-refresh-action"
-            disabled={isLoading}
-            onClick={() => loadOrders()}
+            className={showAllDates ? 'all-dates-action active' : 'all-dates-action'}
+            onClick={() => setShowAllDates((currentValue) => !currentValue)}
           >
-            <RefreshCw size={15} />
-            Actualizar
+            {showAllDates ? 'Elegir fecha' : 'Todas las fechas'}
           </button>
+          </div>
         </section>
 
-        <section className="metric-grid">
-          <button
-            type="button"
-            className={ordersKpiFilter === 'disponibles' ? 'active' : undefined}
-            onClick={() => toggleOrdersKpiFilter('disponibles')}
-          >
-            <span className="metric-icon pink">
-              <Package size={17} />
-            </span>
-            <strong>{disponiblesPorFecha.length}</strong>
-            <p>Disponibles</p>
-          </button>
+        {activeTab === 'mis-pedidos' ? (
+          <section className="metric-grid route-metrics" aria-label="Filtros rapidos de ruta">
           <button
             type="button"
             className={ordersKpiFilter === 'asignados' ? 'active' : undefined}
             onClick={() => toggleOrdersKpiFilter('asignados')}
+            aria-pressed={ordersKpiFilter === 'asignados'}
           >
             <span className="metric-icon purple">
               <LayoutList size={17} />
             </span>
-            <strong>{assignedPedidos.length}</strong>
-            <p>Asignados</p>
+            <strong>{routePickupLabel}</strong>
           </button>
           <button
             type="button"
             className={ordersKpiFilter === 'en_ruta' ? 'active' : undefined}
             onClick={() => toggleOrdersKpiFilter('en_ruta')}
+            aria-pressed={ordersKpiFilter === 'en_ruta'}
           >
             <span className="metric-icon blue">
               <Bike size={17} />
             </span>
-            <strong>{enCaminoPedidos.length}</strong>
-            <p>En camino</p>
+            <strong>{routeOnWayLabel}</strong>
           </button>
           <button
             type="button"
             className={ordersKpiFilter === 'entregados' ? 'active' : undefined}
             onClick={() => toggleOrdersKpiFilter('entregados')}
+            aria-pressed={ordersKpiFilter === 'entregados'}
           >
             <span className="metric-icon green">
               <CheckCircle2 size={17} />
             </span>
-            <strong>{entregadosKpiCount}</strong>
-            <p>Entregados</p>
+            <strong>{routeDeliveredLabel}</strong>
           </button>
-        </section>
+          </section>
+        ) : null}
 
         {isLoading ? <p className="status-message">Cargando pedidos...</p> : null}
-        {assignSuccess ? <p className="status-message success-message">{assignSuccess}</p> : null}
+        {assignSuccess ? (
+          <div className="status-card success-action-card">
+            <p>{assignSuccess}</p>
+            {showAssignRouteAction ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('mis-pedidos')
+                  setOrdersKpiFilter(null)
+                  setShowAssignRouteAction(false)
+                }}
+              >
+                Ir a Mis entregas
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {assignError ? <p className="status-message error-message">{assignError}</p> : null}
         {error ? (
           <div className="status-card">
@@ -2082,7 +2232,13 @@ function AvailableOrdersScreen({
         {!isLoading && !error ? (
           <div className="orders-list">
             {orderedPedidos.length ? (
-              orderedPedidos.map((pedido, pedidoIndex) => (
+              orderedPedidos.map((pedido, pedidoIndex) => {
+                const deliveryStatus = normalizedDeliveryStatus(pedido.estado_entrega)
+                const isAssigned = deliveryStatus === 'pendiente' || deliveryStatus === 'asignado'
+                const isOnWay = deliveryStatus === 'en_ruta'
+                const statusLabel = activeTab === 'disponibles' ? 'Disponible' : visualStatusLabel(pedido.estado_entrega)
+
+                return (
                 <article
                   key={pedido.numero_pedido ?? `${pedido.destinatario}-${pedido.direccion}`}
                   data-pedido-route-key={activeTab === 'mis-pedidos' ? pedidoRouteKey(pedido) : undefined}
@@ -2091,14 +2247,12 @@ function AvailableOrdersScreen({
                     : undefined}
                   className={[
                     activeTab === 'mis-pedidos' ? 'order-card clickable-card route-sortable-card' : 'order-card',
-                    normalizedDeliveryStatus(pedido.estado_entrega) === 'entregado' ? 'delivered-order-card' : '',
-                    normalizedDeliveryStatus(pedido.estado_entrega) === 'no_entregado' ? 'not-delivered-order-card' : '',
+                    deliveryStatus === 'entregado' ? 'delivered-order-card' : '',
+                    deliveryStatus === 'no_entregado' ? 'not-delivered-order-card' : '',
                     dragState?.key === pedidoRouteKey(pedido) ? 'dragging' : ''
                   ].filter(Boolean).join(' ')}
                   onClick={() => {
                     if (activeTab === 'mis-pedidos') {
-                      const deliveryStatus = normalizedDeliveryStatus(pedido.estado_entrega)
-
                       if (deliveryStatus === 'en_ruta' || deliveryStatus === 'entregado' || deliveryStatus === 'no_entregado') {
                         setRoutePedido(pedido)
                         setSelectedPedido(null)
@@ -2114,8 +2268,8 @@ function AvailableOrdersScreen({
                       <strong
                         className={[
                           'delivery-sequence',
-                          normalizedDeliveryStatus(pedido.estado_entrega) === 'entregado' ? 'delivered-sequence' : '',
-                          normalizedDeliveryStatus(pedido.estado_entrega) === 'no_entregado' ? 'not-delivered-sequence' : ''
+                          deliveryStatus === 'entregado' ? 'delivered-sequence' : '',
+                          deliveryStatus === 'no_entregado' ? 'not-delivered-sequence' : ''
                         ].filter(Boolean).join(' ')}
                         aria-label={`Entrega ${pedidoIndex + 1}`}
                       >
@@ -2128,10 +2282,10 @@ function AvailableOrdersScreen({
                     />
                   </div>
                   <div className="order-content">
-                    {activeTab === 'mis-pedidos' && normalizedDeliveryStatus(pedido.estado_entrega) === 'entregado' ? (
+                    {activeTab === 'mis-pedidos' && deliveryStatus === 'entregado' ? (
                       <span className="delivered-watermark">Entregado</span>
                     ) : null}
-                    {activeTab === 'mis-pedidos' && normalizedDeliveryStatus(pedido.estado_entrega) === 'no_entregado' ? (
+                    {activeTab === 'mis-pedidos' && deliveryStatus === 'no_entregado' ? (
                       <span className="not-delivered-watermark">No entregado</span>
                     ) : null}
                     <div className="order-topline">
@@ -2150,52 +2304,72 @@ function AvailableOrdersScreen({
                           <GripVertical size={17} />
                         </button>
                       ) : null}
-                      <span>
+                      <span className="delivery-window">
                         <Clock3 size={14} />
-                        {pedido.hora_entrega}
+                        Entrega: {pedido.hora_entrega || 'Sin hora'}
                       </span>
                     </div>
                     <h2>{pedido.destinatario}</h2>
-                    <p className="order-arrangement">{pedido.arreglo}</p>
+                    <p className="order-arrangement">{pedido.arreglo || 'Arreglo sin especificar'}</p>
+                    <p className="order-tenant">{tenantName}</p>
                     <p>
                       <MapPin size={14} />
                       {pedido.direccion}
                     </p>
                     <p>
                       <Package size={14} />
-                      Zona: {pedido.zona} | Barrio: {pedido.barrio}
+                      Zona: {pedido.zona || 'N/A'} | Barrio: {pedido.barrio || 'Sin barrio'}
                     </p>
+                    <span className="product-count">1 producto</span>
                     <div className="order-actions">
-                      <span>
-                        <Phone size={13} />
-                        {pedido.telefono_destinatario || 'Sin teléfono'}
-                      </span>
                       {activeTab === 'disponibles' ? (
-                        <button
-                          type="button"
-                          disabled={assigningPedido === pedido.numero_pedido}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            handleAsignarme(pedido.numero_pedido)
-                          }}
-                        >
-                          <Hand size={16} />
-                          {assigningPedido === pedido.numero_pedido ? 'Asignando...' : 'Asignarme'}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="details-action"
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              setSelectedPedido(pedido)
+                            }}
+                          >
+                            Ver detalles
+                          </button>
+                          <button
+                            type="button"
+                            disabled={assigningPedido === pedido.numero_pedido}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              openAssignConfirmation(pedido)
+                            }}
+                          >
+                            <Hand size={16} />
+                            {assigningPedido === pedido.numero_pedido ? 'Asignando...' : 'Asignarme'}
+                          </button>
+                        </>
                       ) : (
                         <div className="assigned-actions">
-                          <strong className="order-status">{pedido.estado_entrega || 'Asignado'}</strong>
-                          {!['entregado', 'no_entregado'].includes(normalizedDeliveryStatus(pedido.estado_entrega)) ? (
+                          <strong className="order-status">{statusLabel}</strong>
+                          {isAssigned ? (
                             <button
                               type="button"
-                              className="return-action"
-                              disabled={returningPedido === pedido.numero_pedido}
+                              disabled={startingPedido === pedido.numero_pedido}
                               onClick={(event) => {
                                 event.stopPropagation()
-                                handleDevolver(pedido.numero_pedido)
+                                handleIniciarEntrega(pedido.numero_pedido)
                               }}
                             >
-                              {returningPedido === pedido.numero_pedido ? 'Devolviendo...' : 'Devolver'}
+                              {startingPedido === pedido.numero_pedido ? 'Iniciando...' : 'Iniciar entrega'}
+                            </button>
+                          ) : null}
+                          {isOnWay ? (
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                openDeliveryProof(pedido)
+                              }}
+                            >
+                              Confirmar entrega
                             </button>
                           ) : null}
                         </div>
@@ -2203,13 +2377,19 @@ function AvailableOrdersScreen({
                     </div>
                   </div>
                 </article>
-              ))
+                )
+              })
             ) : (
-              <div className="status-card">
-                <p>{ordersEmptyMessage}</p>
+              <div className="status-card empty-orders-card">
+                <strong>{ordersEmptyState.title}</strong>
+                <p>{ordersEmptyState.message}</p>
+                <button type="button" onClick={ordersEmptyState.action}>
+                  {ordersEmptyState.actionLabel}
+                </button>
                 {firstAvailableDate ? (
                   <button
                     type="button"
+                    className="secondary-empty-action"
                     onClick={() => {
                       setSelectedDate(firstAvailableDate)
                       setShowAllDates(false)
@@ -2432,7 +2612,7 @@ function AvailableOrdersScreen({
             <section className="history-tabs" aria-label="Tipo de pedidos">
               <button type="button" onClick={() => setMainTab('ordenes')}>
                 <Package size={14} />
-                Pedidos disponibles
+                Disponibles
               </button>
               <button
                 type="button"
@@ -2442,7 +2622,7 @@ function AvailableOrdersScreen({
                 }}
               >
                 <Clipboard size={14} />
-                Mis pedidos
+                Mis entregas
               </button>
               <button type="button" className="active">
                 <History size={14} />
@@ -2754,6 +2934,42 @@ function AvailableOrdersScreen({
           </div>
         ) : null}
 
+        {pedidoToAssign ? (
+          <div className="confirm-overlay" role="dialog" aria-modal="true" aria-label="Asignar pedido">
+            <section className="assign-sheet">
+              <header>
+                <strong>Asignar pedido</strong>
+                <button
+                  type="button"
+                  aria-label="Cancelar asignacion"
+                  disabled={assigningPedido === pedidoToAssign.numero_pedido}
+                  onClick={() => setPedidoToAssign(null)}
+                >
+                  <ArrowLeft size={19} />
+                </button>
+              </header>
+              <p>Quieres agregar el pedido #{pedidoToAssign.numero_pedido} a tu ruta?</p>
+              <div className="assign-sheet-actions">
+                <button
+                  type="button"
+                  className="details-action"
+                  disabled={assigningPedido === pedidoToAssign.numero_pedido}
+                  onClick={() => setPedidoToAssign(null)}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={assigningPedido === pedidoToAssign.numero_pedido}
+                  onClick={() => handleAsignarme(pedidoToAssign.numero_pedido)}
+                >
+                  {assigningPedido === pedidoToAssign.numero_pedido ? 'Asignando...' : 'Confirmar asignacion'}
+                </button>
+              </div>
+            </section>
+          </div>
+        ) : null}
+
         {selectedPedido ? (
           <div className="detail-overlay" role="dialog" aria-modal="true" aria-label="Detalle del pedido">
             <section className="detail-panel">
@@ -2820,7 +3036,7 @@ function AvailableOrdersScreen({
                 </section>
               </div>
 
-              {activeTab === 'mis-pedidos' ? (
+              {activeTab === 'mis-pedidos' && ['pendiente', 'asignado'].includes(normalizedDeliveryStatus(selectedPedido.estado_entrega)) ? (
                 <button
                   type="button"
                   className="start-delivery"
@@ -2936,8 +3152,8 @@ function AvailableOrdersScreen({
               <section className="route-tracking">
                 <h2>Seguimiento del pedido</h2>
                 {[
-                  ['asignado', 'Asignado', 'El pedido fue asignado al domiciliario'],
-                  ['en_ruta', 'En ruta', 'Te diriges al destino'],
+                  ['asignado', 'Asignado', 'El pedido esta listo para salir a ruta'],
+                  ['en_ruta', 'En camino', 'Te diriges al destino'],
                   ['entregado', 'Entregado', 'Entrega confirmada']
                 ].map(([stepKey, label, description], stepIndex) => {
                   const currentIndex = deliveryStepIndex(routePedido.estado_entrega)
@@ -3003,7 +3219,7 @@ function AvailableOrdersScreen({
                   ? 'Pedido entregado'
                   : deliveringPedido === routePedido.numero_pedido
                     ? 'Guardando...'
-                    : 'Marcar entregado'}
+                    : 'Confirmar entrega'}
               </button>
 
               <section className="next-destination">
@@ -3391,3 +3607,4 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     <App />
   </React.StrictMode>
 )
+

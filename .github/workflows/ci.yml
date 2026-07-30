@@ -1,0 +1,48 @@
+name: Validate DomiApp
+
+on:
+  push:
+    branches:
+      - develop
+      - staging
+      - 'feature/**'
+      - 'fix/**'
+  pull_request:
+    branches:
+      - main
+      - develop
+      - staging
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      VITE_API_TARGET: production
+      VITE_API_PRODUCTION_BASE_URL: https://domicilios-708265049038.us-central1.run.app/api/v1
+      VITE_API_PRODUCTION_PROXY_TARGET: https://domicilios-708265049038.us-central1.run.app
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Build Docker image
+        run: docker build -t domiapp:${{ github.sha }} .
