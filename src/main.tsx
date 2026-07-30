@@ -2246,21 +2246,24 @@ function AvailableOrdersScreen({
                     ? { transform: `translateY(${dragState.currentY - dragState.startY}px) scale(1.02)` }
                     : undefined}
                   className={[
-                    activeTab === 'mis-pedidos' ? 'order-card clickable-card route-sortable-card' : 'order-card',
+                    activeTab === 'mis-pedidos' ? 'order-card clickable-card route-sortable-card' : 'order-card clickable-card',
                     deliveryStatus === 'entregado' ? 'delivered-order-card' : '',
                     deliveryStatus === 'no_entregado' ? 'not-delivered-order-card' : '',
                     dragState?.key === pedidoRouteKey(pedido) ? 'dragging' : ''
                   ].filter(Boolean).join(' ')}
                   onClick={() => {
-                    if (activeTab === 'mis-pedidos') {
-                      if (deliveryStatus === 'en_ruta' || deliveryStatus === 'entregado' || deliveryStatus === 'no_entregado') {
-                        setRoutePedido(pedido)
-                        setSelectedPedido(null)
-                        return
-                      }
-
+                    if (activeTab === 'disponibles') {
                       setSelectedPedido(pedido)
+                      return
                     }
+
+                    if (deliveryStatus === 'en_ruta' || deliveryStatus === 'entregado' || deliveryStatus === 'no_entregado') {
+                      setRoutePedido(pedido)
+                      setSelectedPedido(null)
+                      return
+                    }
+
+                    setSelectedPedido(pedido)
                   }}
                 >
                   <div className="order-image-wrap">
@@ -2306,7 +2309,7 @@ function AvailableOrdersScreen({
                       ) : null}
                       <span className="delivery-window">
                         <Clock3 size={14} />
-                        Entrega: {pedido.hora_entrega || 'Sin hora'}
+                        {pedido.hora_entrega || 'Sin hora'}
                       </span>
                     </div>
                     <h2>{pedido.destinatario}</h2>
@@ -2320,32 +2323,23 @@ function AvailableOrdersScreen({
                       <Package size={14} />
                       Zona: {pedido.zona || 'N/A'} | Barrio: {pedido.barrio || 'Sin barrio'}
                     </p>
-                    <span className="product-count">1 producto</span>
                     <div className="order-actions">
+                      <span className="phone-chip">
+                        <Phone size={13} />
+                        {pedido.telefono_destinatario || 'Sin telefono'}
+                      </span>
                       {activeTab === 'disponibles' ? (
-                        <>
-                          <button
-                            type="button"
-                            className="details-action"
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              setSelectedPedido(pedido)
-                            }}
-                          >
-                            Ver detalles
-                          </button>
-                          <button
-                            type="button"
-                            disabled={assigningPedido === pedido.numero_pedido}
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              openAssignConfirmation(pedido)
-                            }}
-                          >
-                            <Hand size={16} />
-                            {assigningPedido === pedido.numero_pedido ? 'Asignando...' : 'Asignarme'}
-                          </button>
-                        </>
+                        <button
+                          type="button"
+                          disabled={assigningPedido === pedido.numero_pedido}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            openAssignConfirmation(pedido)
+                          }}
+                        >
+                          <Hand size={16} />
+                          {assigningPedido === pedido.numero_pedido ? 'Asignando...' : 'Asignarme'}
+                        </button>
                       ) : (
                         <div className="assigned-actions">
                           <strong className="order-status">{statusLabel}</strong>
