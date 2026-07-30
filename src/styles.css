@@ -1205,19 +1205,19 @@ button {
 
 .orders-list {
   display: grid;
-  gap: 10px;
-  padding: 0 12px calc(96px + env(safe-area-inset-bottom));
+  gap: 12px;
+  padding: 0 8px calc(96px + env(safe-area-inset-bottom));
 }
 
 .order-card {
   display: grid;
-  grid-template-columns: 94px minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 16px;
   border: 1px solid #ece8ef;
-  border-radius: 16px;
+  border-radius: 18px;
   background: #fff;
-  padding: 10px;
-  box-shadow: 0 8px 22px rgb(31 24 35 / 0.08);
+  padding: 12px;
+  box-shadow: 0 10px 24px rgb(31 24 35 / 0.08);
 }
 
 .route-sortable-card {
@@ -1327,8 +1327,8 @@ button {
 
 .order-image-wrap img {
   display: block;
-  width: 94px;
-  height: 114px;
+  width: 120px;
+  height: 140px;
   border-radius: 13px;
   object-fit: cover;
   box-shadow: 0 0 0 1px #eee6eb;
@@ -1373,7 +1373,7 @@ button {
 
 .order-topline strong {
   color: #1f1a20;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 950;
 }
 
@@ -1407,9 +1407,9 @@ button {
 }
 
 .order-content h2 {
-  margin: 7px 0 0;
+  margin: 9px 0 0;
   color: #201a20;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 950;
 }
 
@@ -1417,25 +1417,35 @@ button {
   display: flex;
   align-items: flex-start;
   gap: 5px;
-  margin: 6px 0 0;
+  margin: 7px 0 0;
   color: #66606a;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
   line-height: 1.32;
 }
 
 .order-arrangement {
   color: #332d34 !important;
-  font-size: 12px !important;
+  font-size: 13px !important;
   font-weight: 950 !important;
   line-height: 1.25 !important;
 }
 
 .order-tenant {
-  margin-top: 4px !important;
-  color: #7a737d !important;
-  font-size: 10px !important;
-  font-weight: 850 !important;
+  display: none !important;
+}
+
+.phone-chip {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 5px;
+  border-radius: 9px;
+  background: #fff1f6;
+  color: #f02c7c;
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 950;
 }
 
 .product-count {
@@ -1455,10 +1465,10 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 12px;
 }
 
-.order-actions span {
+.order-actions > span:not(.phone-chip) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1472,15 +1482,15 @@ button {
 
 .order-actions button {
   display: inline-flex;
-  min-height: 44px;
+  min-height: 48px;
   align-items: center;
   justify-content: center;
   gap: 6px;
   border-radius: 999px;
   background: #f02c7c;
   color: #fff;
-  padding: 0 14px;
-  font-size: 12px;
+  padding: 0 18px;
+  font-size: 14px;
   font-weight: 950;
   box-shadow: 0 9px 18px rgb(240 44 124 / 0.25);
 }
@@ -2389,6 +2399,31 @@ button {
 }
 
 @media (max-width: 390px) {
+  .orders-list {
+    padding-right: 7px;
+    padding-left: 7px;
+  }
+
+  .order-card {
+    grid-template-columns: 104px minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .order-image-wrap img {
+    width: 104px;
+    height: 128px;
+  }
+
+  .order-actions button {
+    padding: 0 14px;
+    font-size: 12px;
+  }
+
+  .phone-chip {
+    padding: 0 8px;
+    font-size: 10px;
+  }
+
   .history-card {
     grid-template-columns: 76px minmax(0, 1fr) auto;
     grid-template-rows: auto auto auto;
