@@ -1437,6 +1437,8 @@ button {
 
 .phone-chip {
   display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
   min-height: 32px;
   align-items: center;
   gap: 5px;
@@ -1461,9 +1463,9 @@ button {
 }
 
 .order-actions {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   margin-top: 12px;
 }
@@ -1482,15 +1484,16 @@ button {
 
 .order-actions button {
   display: inline-flex;
-  min-height: 48px;
+  max-width: 100%;
+  min-height: 38px;
   align-items: center;
   justify-content: center;
   gap: 6px;
   border-radius: 999px;
   background: #f02c7c;
   color: #fff;
-  padding: 0 18px;
-  font-size: 14px;
+  padding: 0 12px;
+  font-size: 12px;
   font-weight: 950;
   box-shadow: 0 9px 18px rgb(240 44 124 / 0.25);
 }
@@ -2494,12 +2497,19 @@ button {
   display: flex;
   width: 100%;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
+  flex-wrap: wrap;
   gap: 7px;
+  min-width: 0;
+}
+
+.assigned-order-actions-row {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
 }
 
 .order-actions .return-action {
-  min-height: 44px;
+  min-height: 38px;
   background: #fff1f6;
   color: #b83268;
   padding: 0 12px;
