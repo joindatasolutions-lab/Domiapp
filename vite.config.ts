@@ -10,6 +10,7 @@ export default defineConfig(({ mode }) => {
       : env.VITE_API_PRODUCTION_PROXY_TARGET || 'https://domicilios-708265049038.us-central1.run.app')
 
   return {
+    base: '/',
     plugins: [react()],
     server: {
       proxy: {
