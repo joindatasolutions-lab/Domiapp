@@ -46,6 +46,8 @@ const EMPRESA_ID_KEY = 'empresa_id'
 const SUCURSAL_ID_KEY = 'sucursal_id'
 const TOKEN_KEY = 'token'
 const LOGIN_TIMEOUT_MS = 20000
+const PEDIDOS_PAGE_SIZE = 100
+const PEDIDOS_MAX_PAGES = 10
 
 type DeliveryStepKey = 'asignado' | 'en_ruta' | 'entregado'
 type HistorialPeriodo = 'hoy' | 'semana' | 'mes' | 'anio' | 'todos'
@@ -81,6 +83,9 @@ interface Domiciliario {
   usuario: string | null
   email: string | null
   cargo: string
+  tipo?: string | null
+  tipo_domiciliario?: string | null
+  es_externo?: boolean | null
   foto_url?: string | null
   tenant?: TenantInfo | null
 }
@@ -151,6 +156,12 @@ type PedidoHistorial = {
   barrio: string | null
   fecha_asignacion: string | null
   fecha_entrega: string | null
+  fecha_entrega_programada?: string | null
+  fecha_programada?: string | null
+  fecha_entrega_real?: string | null
+  fechaentrega?: string | null
+  entregado_en?: string | null
+  hora_entrega?: string | null
   hora_asignado: string | null
   hora_entregado: string | null
   estado_final: 'entregado' | 'con_novedad' | 'cancelado' | 'reasignado' | string
@@ -268,7 +279,18 @@ async function loginDomiciliario(usuario: string, password: string) {
     throw new Error('Usuario o contraseña inválidos')
   }
 
-  return response.json() as Promise<AuthSession>
+  const session = await response.json() as AuthSession
+  return normalizeAuthSession(session)
+}
+
+function normalizeAuthSession(session: AuthSession): AuthSession {
+  return {
+    ...session,
+    domiciliario: {
+      ...session.domiciliario,
+      es_externo: session.domiciliario.es_externo === true
+    }
+  }
 }
 
 async function subirFotoPerfil(token: string, file: File) {
@@ -348,10 +370,16 @@ function normalizeNovedadesResponse(data: unknown) {
   return []
 }
 
-function pedidosQueryParams(fechaEntrega: string, empresaId?: number, sucursalId?: number | null) {
+function pedidosQueryParams(
+  fechaEntrega: string,
+  empresaId?: number,
+  sucursalId?: number | null,
+  limit = PEDIDOS_PAGE_SIZE,
+  offset = 0
+) {
   const params = new URLSearchParams({
-    limit: '100',
-    offset: '0'
+    limit: String(limit),
+    offset: String(offset)
   })
 
   if (empresaId) {
@@ -370,16 +398,24 @@ function pedidosQueryParams(fechaEntrega: string, empresaId?: number, sucursalId
 }
 
 async function getPedidosDisponibles(fechaEntrega: string, empresaId: number, sucursalId?: number | null) {
-  const params = pedidosQueryParams(fechaEntrega, empresaId, sucursalId)
+  const pedidos: PedidoDisponible[] = []
 
-  const response = await fetch(`${API_URL}/pedidos/disponibles?${params}`)
+  for (let page = 0; page < PEDIDOS_MAX_PAGES; page += 1) {
+    const params = pedidosQueryParams(fechaEntrega, empresaId, sucursalId, PEDIDOS_PAGE_SIZE, page * PEDIDOS_PAGE_SIZE)
+    const response = await fetch(`${API_URL}/pedidos/disponibles?${params}`)
 
-  if (!response.ok) {
-    throw new Error('No se pudieron cargar los pedidos disponibles')
+    if (!response.ok) {
+      throw new Error('No se pudieron cargar los pedidos disponibles')
+    }
+
+    const data = await response.json()
+    const pagePedidos = normalizePedidosResponse(data)
+    pedidos.push(...pagePedidos)
+
+    if (pagePedidos.length < PEDIDOS_PAGE_SIZE) break
   }
 
-  const data = await response.json()
-  return normalizePedidosResponse(data)
+  return pedidos
 }
 
 async function getPedidosAsignados(token: string, fechaEntrega: string, empresaId: number, sucursalId?: number | null) {
@@ -725,6 +761,26 @@ function pedidoRouteKey(pedido: PedidoDisponible) {
   return String(pedido.numero_pedido ?? `${pedido.destinatario}-${pedido.direccion}-${pedido.fecha_entrega}`)
 }
 
+function normalizedRoleValue(value?: string | null) {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+}
+
+function isDomiciliarioExterno(domiciliario: Domiciliario) {
+  if (domiciliario.es_externo != null) {
+    return domiciliario.es_externo === true
+  }
+
+  const cargo = normalizedRoleValue(domiciliario.cargo)
+  const tipo = normalizedRoleValue(domiciliario.tipo || domiciliario.tipo_domiciliario)
+
+  return cargo.includes('externo') ||
+    tipo.includes('externo')
+}
+
 function normalizedDeliveryStatus(value?: string | null) {
   const normalized = String(value ?? '').toLowerCase()
 
@@ -746,6 +802,21 @@ function normalizedHistorialStatus(value?: string | null): HistorialStatusFilter
   if (normalized.includes('entreg')) return 'entregado'
 
   return 'entregado'
+}
+
+function historialScheduledDate(pedido: PedidoHistorial) {
+  return dateOnly(pedido.fecha_entrega_programada || pedido.fecha_programada || pedido.fecha_entrega || '')
+}
+
+function historialDeliveredDate(pedido: PedidoHistorial) {
+  return dateOnly(pedido.fecha_entrega_real || pedido.entregado_en || pedido.fechaentrega || pedido.fecha_entrega || '')
+}
+
+function isHistorialOffSchedule(pedido: PedidoHistorial) {
+  const scheduledDate = historialScheduledDate(pedido)
+  const deliveredDate = historialDeliveredDate(pedido)
+
+  return Boolean(scheduledDate && deliveredDate && scheduledDate !== deliveredDate)
 }
 
 function detailStatusLabel(value?: string | null) {
@@ -890,7 +961,7 @@ function loadSession() {
       return null
     }
 
-    return session as AuthSession
+    return normalizeAuthSession(session as AuthSession)
   } catch {
     localStorage.removeItem(SESSION_KEY)
     return null
@@ -898,18 +969,20 @@ function loadSession() {
 }
 
 function saveSession(session: AuthSession) {
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session))
-  localStorage.setItem(TOKEN_KEY, session.access_token)
-  localStorage.setItem(EMPRESA_ID_KEY, String(session.domiciliario.empresa_id))
+  const normalizedSession = normalizeAuthSession(session)
 
-  if (session.domiciliario.sucursal_id != null) {
-    localStorage.setItem(SUCURSAL_ID_KEY, String(session.domiciliario.sucursal_id))
+  localStorage.setItem(SESSION_KEY, JSON.stringify(normalizedSession))
+  localStorage.setItem(TOKEN_KEY, normalizedSession.access_token)
+  localStorage.setItem(EMPRESA_ID_KEY, String(normalizedSession.domiciliario.empresa_id))
+
+  if (normalizedSession.domiciliario.sucursal_id != null) {
+    localStorage.setItem(SUCURSAL_ID_KEY, String(normalizedSession.domiciliario.sucursal_id))
   } else {
     localStorage.removeItem(SUCURSAL_ID_KEY)
   }
 
-  if (session.domiciliario.tenant) {
-    localStorage.setItem(TENANT_KEY, JSON.stringify(session.domiciliario.tenant))
+  if (normalizedSession.domiciliario.tenant) {
+    localStorage.setItem(TENANT_KEY, JSON.stringify(normalizedSession.domiciliario.tenant))
   } else {
     localStorage.removeItem(TENANT_KEY)
   }
@@ -1028,7 +1101,10 @@ function AvailableOrdersScreen({
   const [novedades, setNovedades] = useState<Novedad[]>([])
   const [mainTab, setMainTab] = useState<'ordenes' | 'mapa' | 'historial' | 'perfil'>('ordenes')
   const [isMenuOpen, setIsMenuOpen] = useState(false)
-  const [activeTab, setActiveTab] = useState<'disponibles' | 'mis-pedidos'>('disponibles')
+  const isExternalDomiciliario = isDomiciliarioExterno(session.domiciliario)
+  const [activeTab, setActiveTab] = useState<'disponibles' | 'mis-pedidos'>(() =>
+    isExternalDomiciliario ? 'mis-pedidos' : 'disponibles'
+  )
   const [ordersKpiFilter, setOrdersKpiFilter] = useState<OrdersKpiFilter>(null)
   const [novedadesEstado, setNovedadesEstado] = useState<NovedadEstado>('abierta')
   const [novedadesPeriodo, setNovedadesPeriodo] = useState<HistorialPeriodo>('hoy')
@@ -1050,7 +1126,6 @@ function AvailableOrdersScreen({
   const [startingPedido, setStartingPedido] = useState<number | null>(null)
   const [deliveringPedido, setDeliveringPedido] = useState<number | null>(null)
   const [selectedPedido, setSelectedPedido] = useState<PedidoDisponible | null>(null)
-  const [pedidoToAssign, setPedidoToAssign] = useState<PedidoDisponible | null>(null)
   const [routePedido, setRoutePedido] = useState<PedidoDisponible | null>(null)
   const [proofPedido, setProofPedido] = useState<PedidoDisponible | null>(null)
   const [proofPhotoUrl, setProofPhotoUrl] = useState<string | null>(null)
@@ -1095,7 +1170,9 @@ function AvailableOrdersScreen({
 
     try {
       const [disponibles, asignados, historialKpi] = await Promise.all([
-        getPedidosDisponibles(selectedDate, activeEmpresaId, activeSucursalId),
+        isExternalDomiciliario
+          ? Promise.resolve([] as PedidoDisponible[])
+          : getPedidosDisponibles(selectedDate, activeEmpresaId, activeSucursalId),
         getPedidosAsignados(session.access_token, selectedDate, activeEmpresaId, activeSucursalId),
         getPedidosHistorial(session.access_token, 'mes', '', 200, 0).catch(() => [])
       ])
@@ -1106,7 +1183,7 @@ function AvailableOrdersScreen({
         !disponibles.some((pedido) => pedido.numero_pedido === extraPedido.numero_pedido)
       )
 
-      setPedidos([...disponibles, ...missingExtraDisponibles])
+      setPedidos(isExternalDomiciliario ? [] : [...disponibles, ...missingExtraDisponibles])
       setKpiHistorialPedidos(historialKpi)
       setMisPedidos((currentPedidos) => {
         const localActivePedidos = [...currentPedidos, ...localPedidosEnCurso].filter((pedido) => {
@@ -1128,8 +1205,15 @@ function AvailableOrdersScreen({
   }
 
   useEffect(() => {
+    if (isExternalDomiciliario && activeTab !== 'mis-pedidos') {
+      setActiveTab('mis-pedidos')
+      setOrdersKpiFilter(null)
+    }
+  }, [activeTab, isExternalDomiciliario])
+
+  useEffect(() => {
     loadOrders()
-  }, [session.access_token, selectedDate, activeEmpresaId, activeSucursalId])
+  }, [session.access_token, selectedDate, activeEmpresaId, activeSucursalId, isExternalDomiciliario])
 
   useEffect(() => {
     if (!assignSuccess) return
@@ -1251,6 +1335,13 @@ function AvailableOrdersScreen({
   }, [proofPedido])
 
   const handleAsignarme = async (numeroPedido: number | null) => {
+    if (isExternalDomiciliario) {
+      setAssignError('Los pedidos para domiciliarios externos deben ser asignados por el administrador')
+      setActiveTab('mis-pedidos')
+      setOrdersKpiFilter(null)
+      return
+    }
+
     if (!numeroPedido) {
       setAssignError('Este pedido no tiene número válido para asignación')
       return
@@ -1285,22 +1376,12 @@ function AvailableOrdersScreen({
 
       setAssignSuccess(result?.mensaje || 'Pedido agregado a Mis entregas')
       setShowAssignRouteAction(true)
-      setPedidoToAssign(null)
       await loadOrders()
     } catch (err) {
       setAssignError(err instanceof Error ? err.message : 'No fue posible asignar el pedido')
     } finally {
       setAssigningPedido(null)
     }
-  }
-
-  const openAssignConfirmation = (pedido: PedidoDisponible) => {
-    if (assigningPedido === pedido.numero_pedido) return
-
-    setPedidoToAssign(pedido)
-    setAssignError(null)
-    setAssignSuccess(null)
-    setShowAssignRouteAction(false)
   }
 
   const handleDevolver = async (numeroPedido: number | null) => {
@@ -1790,11 +1871,16 @@ function AvailableOrdersScreen({
 
     return {
       title: showAllDates ? 'No tienes pedidos asignados' : 'No tienes ruta para este dia',
-      message: 'Toma un pedido disponible para empezar tu ruta de entrega.',
-      actionLabel: 'Ver disponibles',
+      message: isExternalDomiciliario
+        ? 'El administrador te asignara los pedidos que debes entregar.'
+        : 'Toma un pedido disponible para empezar tu ruta de entrega.',
+      actionLabel: isExternalDomiciliario ? 'Actualizar pedidos' : 'Ver disponibles',
       action: () => {
-        setActiveTab('disponibles')
+        setActiveTab(isExternalDomiciliario ? 'mis-pedidos' : 'disponibles')
         setOrdersKpiFilter(null)
+        if (isExternalDomiciliario) {
+          loadOrders()
+        }
       }
     }
   })()
@@ -1821,7 +1907,8 @@ function AvailableOrdersScreen({
     : null
   const baseHistorialPedidos = historialDateFilter
     ? historialPedidos.filter((pedido) =>
-      dateOnly(pedido.fecha_entrega) === historialDateFilter ||
+      historialScheduledDate(pedido) === historialDateFilter ||
+      historialDeliveredDate(pedido) === historialDateFilter ||
       dateOnly(pedido.fecha_asignacion) === historialDateFilter
     )
     : historialPedidos
@@ -1834,6 +1921,12 @@ function AvailableOrdersScreen({
     : baseHistorialPedidos.filter((pedido) => normalizedHistorialStatus(pedido.estado_final) === historialStatusFilter)
 
   const toggleOrdersKpiFilter = (nextFilter: Exclude<OrdersKpiFilter, null>) => {
+    if (isExternalDomiciliario && nextFilter === 'disponibles') {
+      setActiveTab('mis-pedidos')
+      setOrdersKpiFilter(null)
+      return
+    }
+
     if (activeTab === 'mis-pedidos' && nextFilter === 'entregados') {
       setMainTab('historial')
       setHistorialStatusFilter('entregado')
@@ -1956,6 +2049,11 @@ function AvailableOrdersScreen({
   }
 
   const openMainTab = (tab: 'ordenes' | 'mapa' | 'historial' | 'perfil') => {
+    if (isExternalDomiciliario && tab === 'ordenes') {
+      setActiveTab('mis-pedidos')
+      setOrdersKpiFilter(null)
+    }
+
     setMainTab(tab)
     setIsMenuOpen(false)
   }
@@ -2055,16 +2153,18 @@ function AvailableOrdersScreen({
         </section>
 
         <nav className="orders-tabs" aria-label="Tipo de pedidos">
-          <button
-            type="button"
-            className={activeTab === 'disponibles' ? 'active' : undefined}
-            onClick={() => {
-              setActiveTab('disponibles')
-              setOrdersKpiFilter(null)
-            }}
-          >
-            Disponibles
-          </button>
+          {!isExternalDomiciliario ? (
+            <button
+              type="button"
+              className={activeTab === 'disponibles' ? 'active' : undefined}
+              onClick={() => {
+                setActiveTab('disponibles')
+                setOrdersKpiFilter(null)
+              }}
+            >
+              Disponibles
+            </button>
+          ) : null}
           <button
             type="button"
             className={activeTab === 'mis-pedidos' ? 'active' : undefined}
@@ -2345,7 +2445,7 @@ function AvailableOrdersScreen({
                           disabled={assigningPedido === pedido.numero_pedido}
                           onClick={(event) => {
                             event.stopPropagation()
-                            openAssignConfirmation(pedido)
+                            handleAsignarme(pedido.numero_pedido)
                           }}
                         >
                           <Hand size={16} />
@@ -2629,10 +2729,12 @@ function AvailableOrdersScreen({
             </section>
 
             <section className="history-tabs" aria-label="Tipo de pedidos">
-              <button type="button" onClick={() => setMainTab('ordenes')}>
-                <Package size={14} />
-                Disponibles
-              </button>
+              {!isExternalDomiciliario ? (
+                <button type="button" onClick={() => setMainTab('ordenes')}>
+                  <Package size={14} />
+                  Disponibles
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => {
@@ -2757,6 +2859,9 @@ function AvailableOrdersScreen({
                     const estadoLabel = HISTORIAL_ESTADO_LABEL[estadoFinal] || estadoFinal
                     const evidenceUrl = pedido.evidencia_entrega_url || pedido.evidencia_firma_url
                     const detailText = pedido.novedad || pedido.observaciones
+                    const scheduledDate = historialScheduledDate(pedido)
+                    const deliveredDate = historialDeliveredDate(pedido)
+                    const deliveredOffSchedule = isHistorialOffSchedule(pedido)
 
                     return (
                       <article key={pedido.numero_pedido ?? `${pedido.destinatario}-${pedido.fecha_entrega}`} className="history-card">
@@ -2782,13 +2887,13 @@ function AvailableOrdersScreen({
                         <span className={`history-status ${estadoFinal}`}>{estadoLabel}</span>
                         <div className="history-timeline">
                           <div>
-                            <span>Asignado</span>
-                            <strong>{formatDateControl(dateOnly(pedido.fecha_asignacion || '')) || 'N/A'}</strong>
-                            <small>{pedido.hora_asignado || 'N/A'}</small>
+                            <span>Programado</span>
+                            <strong>{formatDateControl(scheduledDate) || 'N/A'}</strong>
+                            <small>{pedido.hora_entrega || 'Sin hora'}</small>
                           </div>
-                          <div>
+                          <div className={deliveredOffSchedule ? 'off-schedule-delivery' : undefined}>
                             <span>{estadoFinal === 'cancelado' ? 'Cancelado' : 'Entregado'}</span>
-                            <strong>{formatDateControl(dateOnly(pedido.fecha_entrega || '')) || 'N/A'}</strong>
+                            <strong>{formatDateControl(deliveredDate) || 'N/A'}</strong>
                             <small>{pedido.hora_entregado || 'N/A'}</small>
                           </div>
                         </div>
@@ -2953,42 +3058,6 @@ function AvailableOrdersScreen({
                 </button>
               </nav>
             </aside>
-          </div>
-        ) : null}
-
-        {pedidoToAssign ? (
-          <div className="confirm-overlay" role="dialog" aria-modal="true" aria-label="Asignar pedido">
-            <section className="assign-sheet">
-              <header>
-                <strong>Asignar pedido</strong>
-                <button
-                  type="button"
-                  aria-label="Cancelar asignacion"
-                  disabled={assigningPedido === pedidoToAssign.numero_pedido}
-                  onClick={() => setPedidoToAssign(null)}
-                >
-                  <ArrowLeft size={19} />
-                </button>
-              </header>
-              <p>Quieres agregar el pedido #{pedidoToAssign.numero_pedido} a tu ruta?</p>
-              <div className="assign-sheet-actions">
-                <button
-                  type="button"
-                  className="details-action"
-                  disabled={assigningPedido === pedidoToAssign.numero_pedido}
-                  onClick={() => setPedidoToAssign(null)}
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={assigningPedido === pedidoToAssign.numero_pedido}
-                  onClick={() => handleAsignarme(pedidoToAssign.numero_pedido)}
-                >
-                  {assigningPedido === pedidoToAssign.numero_pedido ? 'Asignando...' : 'Confirmar asignacion'}
-                </button>
-              </div>
-            </section>
           </div>
         ) : null}
 
