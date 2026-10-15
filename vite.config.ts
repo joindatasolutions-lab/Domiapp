@@ -13,6 +13,8 @@ export default defineConfig(({ mode }) => {
     base: '/',
     plugins: [react()],
     server: {
+      port: 5174,
+      strictPort: true,
       proxy: {
         '/api': {
           target: proxyTarget,

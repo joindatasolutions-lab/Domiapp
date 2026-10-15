@@ -2156,6 +2156,19 @@ button {
   color: #5f5862;
 }
 
+.history-timeline .off-schedule-delivery {
+  border-radius: 8px;
+  background: #fff1f6;
+  padding: 7px 8px;
+  box-shadow: inset 0 0 0 1px #ffc6dc;
+}
+
+.history-timeline .off-schedule-delivery span,
+.history-timeline .off-schedule-delivery strong,
+.history-timeline .off-schedule-delivery small {
+  color: #b83268;
+}
+
 .history-phone {
   display: inline-flex;
   min-width: 0;
@@ -2184,7 +2197,8 @@ button {
   gap: 6px;
 }
 
-.history-actions a {
+.history-actions a,
+.history-actions button {
   display: inline-flex;
   min-width: 0;
   align-items: center;
@@ -2194,6 +2208,22 @@ button {
   font-weight: 950;
   text-decoration: none;
   white-space: nowrap;
+}
+
+.history-actions button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.evidence-image {
+  display: block;
+  width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border-radius: 10px;
 }
 
 .novedades-view {

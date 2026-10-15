@@ -48,6 +48,7 @@ const TOKEN_KEY = 'token'
 const LOGIN_TIMEOUT_MS = 20000
 const PEDIDOS_PAGE_SIZE = 100
 const PEDIDOS_MAX_PAGES = 10
+const SESSION_EXPIRED_MESSAGE = 'Tu sesion expiro. Inicia sesion nuevamente para continuar.'
 
 type DeliveryStepKey = 'asignado' | 'en_ruta' | 'entregado'
 type HistorialPeriodo = 'hoy' | 'semana' | 'mes' | 'anio' | 'todos'
@@ -96,6 +97,13 @@ interface AuthSession {
   domiciliario: Domiciliario
 }
 
+class AuthExpiredError extends Error {
+  constructor(message = SESSION_EXPIRED_MESSAGE) {
+    super(message)
+    this.name = 'AuthExpiredError'
+  }
+}
+
 type ProfilePhotoResponse = {
   foto_url?: string | null
   fotoUrl?: string | null
@@ -110,6 +118,7 @@ type ProfilePhotoResponse = {
 
 interface PedidoDisponible {
   numero_pedido: number | null
+  cliente?: string | null
   destinatario: string
   telefono_destinatario: string
   arreglo: string
@@ -120,6 +129,8 @@ interface PedidoDisponible {
   zona: string
   hora_entrega: string
   fecha_entrega: string
+  fecha_entrega_programada?: string | null
+  fecha_programada?: string | null
   estado_entrega?: string | null
   asignado_en?: string | null
   hora_asignado?: string | null
@@ -142,6 +153,14 @@ interface PedidoDisponible {
   observaciones?: string | null
   evidencia_foto_url?: string | null
   evidenciafotourl?: string | null
+}
+
+type PedidoEstadoUpdate = Partial<PedidoDisponible> & {
+  estado?: string | null
+  nombre_cliente?: string | null
+  telefono?: string | null
+  telefono_cliente?: string | null
+  direccion_entrega?: string | null
 }
 
 type PedidoHistorial = {
@@ -175,6 +194,8 @@ type PedidoHistorial = {
   }[]
   evidencia_entrega_url: string | null
   evidencia_firma_url: string | null
+  firma_nombre?: string | null
+  firma_documento?: string | null
   observaciones: string | null
 }
 
@@ -307,6 +328,8 @@ async function subirFotoPerfil(token: string, file: File) {
 
   const data = await response.json().catch(() => null)
 
+  ensureAuthenticatedResponse(response)
+
   if (!response.ok) {
     throw new Error(data?.detail || 'No fue posible actualizar la foto de perfil')
   }
@@ -427,6 +450,8 @@ async function getPedidosAsignados(token: string, fechaEntrega: string, empresaI
     }
   })
 
+  ensureAuthenticatedResponse(response)
+
   if (!response.ok) {
     throw new Error('No se pudieron cargar tus pedidos')
   }
@@ -454,10 +479,13 @@ async function getPedidosHistorial(
   }
 
   const response = await fetch(`${API_URL}/pedidos/historial?${params}`, {
+    cache: 'no-store',
     headers: {
       Authorization: `Bearer ${token}`
     }
   })
+
+  ensureAuthenticatedResponse(response)
 
   if (!response.ok) {
     throw new Error('No se pudo cargar el historial')
@@ -493,6 +521,8 @@ async function getNovedades(
     }
   })
 
+  ensureAuthenticatedResponse(response)
+
   if (!response.ok) {
     throw new Error('No se pudieron cargar las novedades')
   }
@@ -527,6 +557,8 @@ async function resolverNovedad(
 
   const data = await response.json().catch(() => null)
 
+  ensureAuthenticatedResponse(response)
+
   if (!response.ok) {
     throw new Error(data?.detail || 'No se pudo resolver la novedad')
   }
@@ -549,6 +581,8 @@ async function asignarmePedido(token: string, numeroPedido: number, sucursalId?:
 
   const data = await response.json().catch(() => null)
 
+  ensureAuthenticatedResponse(response)
+
   if (!response.ok) {
     throw new Error(data?.detail || 'No fue posible asignar el pedido')
   }
@@ -566,6 +600,8 @@ async function devolverPedido(token: string, numeroPedido: number, sucursalId?: 
   })
 
   const data = await response.json().catch(() => null)
+
+  ensureAuthenticatedResponse(response)
 
   if (!response.ok) {
     throw new Error(data?.detail || 'No fue posible devolver el pedido')
@@ -585,6 +621,8 @@ async function iniciarEntrega(token: string, numeroPedido: number, sucursalId?: 
 
   const data = await response.json().catch(() => null)
 
+  ensureAuthenticatedResponse(response)
+
   if (!response.ok) {
     throw new Error(data?.detail || 'No fue posible iniciar la entrega')
   }
@@ -592,20 +630,36 @@ async function iniciarEntrega(token: string, numeroPedido: number, sucursalId?: 
   return data
 }
 
-async function marcarPedidoEntregado(token: string, numeroPedido: number, sucursalId?: number | null) {
+type DeliveryEvidence = {
+  foto: File | null
+  firma: Blob | null
+  nombre: string
+  documento: string
+  observaciones: string
+}
+
+async function marcarPedidoEntregado(token: string, numeroPedido: number, evidence: DeliveryEvidence, sucursalId?: number | null) {
+  const form = new FormData()
+  if (evidence.foto) form.append('foto', evidence.foto, evidence.foto.name || 'foto.jpg')
+  if (evidence.firma) form.append('firma', evidence.firma, 'firma.png')
+  form.append('firma_nombre', evidence.nombre)
+  form.append('firma_documento', evidence.documento)
+  form.append('observaciones', evidence.observaciones)
+
   const response = await fetch(`${API_URL}/pedidos/${numeroPedido}/entregar${sucursalQueryParam(sucursalId)}`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json'
+      Authorization: `Bearer ${token}`
     },
-    body: JSON.stringify({})
+    body: form
   })
 
   const data = await response.json().catch(() => null)
 
-  if (!response.ok) {
-    throw new Error(data?.detail || 'No fue posible marcar el pedido como entregado')
+  ensureAuthenticatedResponse(response)
+
+  if (response.status !== 200) {
+    throw new Error(typeof data?.detail === 'string' ? data.detail : 'No se pudo confirmar la entrega')
   }
 
   return data
@@ -617,19 +671,28 @@ async function reportarNovedadPedido(
   payload: {
     tipo_novedad: string
     descripcion: string
-    evidencia_foto_url: string | null
+    foto?: File | null
   }
 ) {
+  const formData = new FormData()
+  formData.append('tipo_novedad', payload.tipo_novedad)
+  formData.append('descripcion', payload.descripcion || '')
+
+  if (payload.foto) {
+    formData.append('foto', payload.foto)
+  }
+
   const response = await fetch(`${API_URL}/pedidos/${numeroPedido}/novedad`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json'
+      Authorization: `Bearer ${token}`
     },
-    body: JSON.stringify(payload)
+    body: formData
   })
 
   const data = await response.json().catch(() => null)
+
+  ensureAuthenticatedResponse(response)
 
   if (!response.ok) {
     throw new Error(data?.detail || 'No fue posible guardar la novedad')
@@ -894,9 +957,30 @@ function pedidoNovedadInfo(pedido: PedidoDisponible) {
   }
 }
 
-function mergePedidoEstado(pedido: PedidoDisponible, data: Partial<PedidoDisponible> & { estado?: string | null }) {
+function mergePedidoEstado(pedido: PedidoDisponible, update: PedidoEstadoUpdate | null | undefined) {
+  // Status endpoints can return empty detail fields instead of the full order.
+  const data = Object.fromEntries(
+    Object.entries(update || {}).filter(([, value]) =>
+      value != null &&
+      !(typeof value === 'string' && value.trim() === '') &&
+      !(Array.isArray(value) && value.length === 0)
+    )
+  ) as PedidoEstadoUpdate
   return {
     ...pedido,
+    cliente: data.cliente ?? pedido.cliente,
+    destinatario: data.destinatario ?? data.cliente ?? data.nombre_cliente ?? pedido.destinatario,
+    telefono_destinatario: data.telefono_destinatario ?? data.telefono ?? data.telefono_cliente ?? pedido.telefono_destinatario,
+    arreglo: data.arreglo ?? pedido.arreglo,
+    imagen_arreglo: data.imagen_arreglo ?? pedido.imagen_arreglo,
+    imagenes_arreglo: data.imagenes_arreglo ?? pedido.imagenes_arreglo,
+    direccion: data.direccion ?? data.direccion_entrega ?? pedido.direccion,
+    barrio: data.barrio ?? pedido.barrio,
+    zona: data.zona ?? pedido.zona,
+    hora_entrega: data.hora_entrega ?? pedido.hora_entrega,
+    fecha_entrega: data.fecha_entrega ?? data.fecha_entrega_programada ?? data.fecha_programada ?? pedido.fecha_entrega,
+    fecha_entrega_programada: data.fecha_entrega_programada ?? pedido.fecha_entrega_programada,
+    fecha_programada: data.fecha_programada ?? pedido.fecha_programada,
     estado_entrega: data.estado || data.estado_entrega || pedido.estado_entrega,
     asignado_en: data.asignado_en ?? data.fechaasignacion ?? data.fecha_asignacion ?? pedido.asignado_en,
     hora_asignado: data.hora_asignado ?? data.hora_asignacion ?? pedido.hora_asignado,
@@ -957,15 +1041,33 @@ function loadSession() {
   try {
     const session = JSON.parse(raw) as Partial<AuthSession>
     if (!session.access_token || !session.domiciliario?.empresa_id || !session.domiciliario?.nombre_empleado) {
-      localStorage.removeItem(SESSION_KEY)
+      clearSavedSession()
       return null
     }
 
     return normalizeAuthSession(session as AuthSession)
   } catch {
-    localStorage.removeItem(SESSION_KEY)
+    clearSavedSession()
     return null
   }
+}
+
+function clearSavedSession() {
+  localStorage.removeItem(SESSION_KEY)
+  localStorage.removeItem(TENANT_KEY)
+  localStorage.removeItem(EMPRESA_ID_KEY)
+  localStorage.removeItem(SUCURSAL_ID_KEY)
+  localStorage.removeItem(TOKEN_KEY)
+}
+
+function ensureAuthenticatedResponse(response: Response) {
+  if (response.status === 401 || response.status === 403) {
+    throw new AuthExpiredError()
+  }
+}
+
+function isAuthExpiredError(error: unknown) {
+  return error instanceof AuthExpiredError
 }
 
 function saveSession(session: AuthSession) {
@@ -988,11 +1090,17 @@ function saveSession(session: AuthSession) {
   }
 }
 
-function LoginScreen({ onLogin }: { onLogin: (session: AuthSession) => void }) {
+function LoginScreen({
+  onLogin,
+  initialMessage
+}: {
+  onLogin: (session: AuthSession) => void
+  initialMessage?: string | null
+}) {
   const [usuario, setUsuario] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(initialMessage || null)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -1085,13 +1193,112 @@ function LoginScreen({ onLogin }: { onLogin: (session: AuthSession) => void }) {
   )
 }
 
+function deliveryEvidenceItems(pedido: PedidoHistorial) {
+  return [
+    { tipo: 'foto', label: 'Foto de entrega', url: pedido.evidencia_entrega_url },
+    { tipo: 'firma', label: 'Firma', url: pedido.evidencia_firma_url }
+  ].filter((item): item is { tipo: string; label: string; url: string } =>
+    typeof item.url === 'string' && item.url.trim().length > 0
+  )
+}
+
+function DeliveryEvidenceModal({ numeroPedido, token, onClose }: {
+  numeroPedido: number
+  token: string
+  onClose: () => void
+}) {
+  const [pedido, setPedido] = useState<PedidoHistorial | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [attempt, setAttempt] = useState(0)
+  const [imageErrors, setImageErrors] = useState<string[]>([])
+  const closeRef = useRef<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    const previousFocus = document.activeElement as HTMLElement | null
+    closeRef.current?.focus()
+    return () => previousFocus?.focus()
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setPedido(null)
+    setError(null)
+    setImageErrors([])
+    getPedidosHistorial(token, 'todos', String(numeroPedido), 200, 0)
+      .then((items) => {
+        if (cancelled) return
+        const updated = items.find((item) => String(item.numero_pedido) === String(numeroPedido))
+        if (!updated) throw new Error('No se encontró el pedido en el historial. Intenta actualizar nuevamente.')
+        setPedido(updated)
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'No se pudieron cargar las evidencias')
+      })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [numeroPedido, token, attempt])
+
+  const items = pedido ? deliveryEvidenceItems(pedido) : []
+  return (
+    <div className="proof-overlay" role="dialog" aria-modal="true" aria-label={`Evidencias del pedido ${numeroPedido}`}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') onClose()
+        if (event.key === 'Tab') {
+          const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button, a[href]'))
+          const first = controls[0]
+          const last = controls[controls.length - 1]
+          if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
+          else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+        }
+      }}>
+      <section className="proof-view">
+        <header className="proof-topbar">
+          <button ref={closeRef} type="button" aria-label="Cerrar evidencias" onClick={onClose}><ArrowLeft size={21} /></button>
+          <strong>Evidencias · {numeroPedido}</strong>
+          <span />
+        </header>
+        {loading ? <p role="status">Cargando evidencias...</p> : error ? (
+          <div role="alert">
+            <p className="status-message error-message">{error}</p>
+            <button type="button" onClick={() => setAttempt((value) => value + 1)}>Reintentar</button>
+          </div>
+        ) : pedido ? (
+          <>
+            <dl>
+              <dt>Recibe</dt><dd>{pedido.firma_nombre || 'No registrado'}</dd>
+              <dt>Documento</dt><dd>{pedido.firma_documento || 'No registrado'}</dd>
+              <dt>Observaciones</dt><dd>{pedido.observaciones || 'Sin observaciones'}</dd>
+            </dl>
+            <p role="status">{items.length ? `${items.length} ${items.length === 1 ? 'evidencia' : 'evidencias'}` : 'No hay evidencias'}</p>
+            {items.map((item) => (
+              <section className="proof-section" key={`${attempt}-${item.tipo}`}>
+                <h2>{item.label}</h2>
+                {imageErrors.includes(item.tipo) ? (
+                  <p role="alert" className="status-message error-message">No se pudo cargar la imagen: {item.label.toLowerCase()}.</p>
+                ) : <img className="evidence-image" src={item.url.trim()} alt={item.label}
+                  onError={() => setImageErrors((current) => [...current, item.tipo])} />}
+                <a href={item.url.trim()} target="_blank" rel="noreferrer">Abrir {item.label.toLowerCase()}</a>
+              </section>
+            ))}
+            {imageErrors.length ? <button type="button" onClick={() => setAttempt((value) => value + 1)}>Reintentar carga</button> : null}
+          </>
+        ) : null}
+      </section>
+    </div>
+  )
+}
+
 function AvailableOrdersScreen({
   session,
   onLogout,
+  onSessionExpired,
   onSessionUpdate
 }: {
   session: AuthSession
   onLogout: () => void
+  onSessionExpired: () => void
   onSessionUpdate: (session: AuthSession) => void
 }) {
   const [pedidos, setPedidos] = useState<PedidoDisponible[]>([])
@@ -1115,6 +1322,7 @@ function AvailableOrdersScreen({
   const [historialSearchTerm, setHistorialSearchTerm] = useState('')
   const [historialDateFilter, setHistorialDateFilter] = useState('')
   const [historialRefreshKey, setHistorialRefreshKey] = useState(0)
+  const [evidencePedidoNumber, setEvidencePedidoNumber] = useState<number | null>(null)
   const [selectedDate, setSelectedDate] = useState(todayInputValue)
   const [showAllDates, setShowAllDates] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
@@ -1129,12 +1337,18 @@ function AvailableOrdersScreen({
   const [routePedido, setRoutePedido] = useState<PedidoDisponible | null>(null)
   const [proofPedido, setProofPedido] = useState<PedidoDisponible | null>(null)
   const [proofPhotoUrl, setProofPhotoUrl] = useState<string | null>(null)
+  const [proofPhotoFile, setProofPhotoFile] = useState<File | null>(null)
   const [proofRecipientName, setProofRecipientName] = useState('')
+  const [proofRecipientDocument, setProofRecipientDocument] = useState('')
+  const [proofObservations, setProofObservations] = useState('')
+  const [isPreparingProof, setIsPreparingProof] = useState(false)
+  const proofSubmissionRef = useRef(false)
   const [hasProofSignature, setHasProofSignature] = useState(false)
   const [novedadPedido, setNovedadPedido] = useState<PedidoDisponible | null>(null)
   const [novedadType, setNovedadType] = useState(NOVEDAD_OPTIONS[0].value)
   const [novedadDescription, setNovedadDescription] = useState('')
   const [novedadPhotoUrl, setNovedadPhotoUrl] = useState<string | null>(null)
+  const [novedadPhotoFile, setNovedadPhotoFile] = useState<File | null>(null)
   const [savingNovedadPedido, setSavingNovedadPedido] = useState<number | null>(null)
   const [resolvingNovedad, setResolvingNovedad] = useState<Novedad | null>(null)
   const [resolveAction, setResolveAction] = useState<ResolveNovedadAction>('entregar')
@@ -1164,6 +1378,13 @@ function AvailableOrdersScreen({
   const activeEmpresaId = session.domiciliario.empresa_id
   const activeSucursalId = session.domiciliario.sucursal_id
 
+  const handleSessionExpired = (err: unknown) => {
+    if (!isAuthExpiredError(err)) return false
+
+    onSessionExpired()
+    return true
+  }
+
   const loadOrders = async (excludedPedidoNumbers: number[] = [], extraDisponibles: PedidoDisponible[] = []) => {
     setIsLoading(true)
     setError(null)
@@ -1174,7 +1395,10 @@ function AvailableOrdersScreen({
           ? Promise.resolve([] as PedidoDisponible[])
           : getPedidosDisponibles(selectedDate, activeEmpresaId, activeSucursalId),
         getPedidosAsignados(session.access_token, selectedDate, activeEmpresaId, activeSucursalId),
-        getPedidosHistorial(session.access_token, 'mes', '', 200, 0).catch(() => [])
+        getPedidosHistorial(session.access_token, 'mes', '', 200, 0).catch((err) => {
+          if (isAuthExpiredError(err)) throw err
+          return []
+        })
       ])
       const filteredAsignados = asignados.filter((pedido) =>
         !excludedPedidoNumbers.includes(Number(pedido.numero_pedido))
@@ -1198,6 +1422,8 @@ function AvailableOrdersScreen({
         return [...filteredAsignados, ...missingActivePedidos]
       })
     } catch (err) {
+      if (handleSessionExpired(err)) return
+
       setError(err instanceof Error ? err.message : 'No fue posible cargar los pedidos')
     } finally {
       setIsLoading(false)
@@ -1247,6 +1473,8 @@ function AvailableOrdersScreen({
           setHistorialPedidos(nextHistorial)
         }
       } catch (err) {
+        if (handleSessionExpired(err)) return
+
         if (!abortLoad.current) {
           setHistorialError(err instanceof Error ? err.message : 'No se pudo cargar el historial')
         }
@@ -1287,6 +1515,8 @@ function AvailableOrdersScreen({
           setNovedades(nextNovedades)
         }
       } catch (err) {
+        if (handleSessionExpired(err)) return
+
         if (!abortLoad.current) {
           setNovedadesError(err instanceof Error ? err.message : 'No se pudieron cargar las novedades')
         }
@@ -1378,6 +1608,8 @@ function AvailableOrdersScreen({
       setShowAssignRouteAction(true)
       await loadOrders()
     } catch (err) {
+      if (handleSessionExpired(err)) return
+
       setAssignError(err instanceof Error ? err.message : 'No fue posible asignar el pedido')
     } finally {
       setAssigningPedido(null)
@@ -1430,6 +1662,8 @@ function AvailableOrdersScreen({
       setRoutePedido((current) => current?.numero_pedido === numeroPedido ? null : current)
       await loadOrders([numeroPedido], nextPedidoDisponible ? [nextPedidoDisponible] : [])
     } catch (err) {
+      if (handleSessionExpired(err)) return
+
       setAssignError(err instanceof Error ? err.message : 'No fue posible devolver el pedido')
     } finally {
       setReturningPedido(null)
@@ -1448,37 +1682,57 @@ function AvailableOrdersScreen({
 
     try {
       const result = await iniciarEntrega(session.access_token, numeroPedido, activeSucursalId)
-      const nextEstado = result?.estado || 'en_ruta'
+      const nextEstado = result?.estado || result?.estado_entrega || 'en_ruta'
+      const pedidoBase = selectedPedido?.numero_pedido === numeroPedido
+        ? selectedPedido
+        : misPedidos.find((pedido) => pedido.numero_pedido === numeroPedido) ||
+          localPedidosEnCurso.find((pedido) => pedido.numero_pedido === numeroPedido) ||
+          pedidos.find((pedido) => pedido.numero_pedido === numeroPedido) ||
+          {
+            numero_pedido: numeroPedido,
+            cliente: null,
+            destinatario: '',
+            telefono_destinatario: '',
+            arreglo: '',
+            direccion: '',
+            barrio: '',
+            zona: '',
+            hora_entrega: '',
+            fecha_entrega: selectedDate
+          }
       const nextRoutePedido = {
-        ...mergePedidoEstado(selectedPedido ?? ({} as PedidoDisponible), result),
+        ...mergePedidoEstado(pedidoBase, result),
         numero_pedido: numeroPedido,
         estado_entrega: nextEstado
       }
       setAssignSuccess(result?.mensaje || 'Entrega iniciada correctamente')
       setMisPedidos((currentPedidos) =>
         currentPedidos.map((pedido) =>
-          pedido.numero_pedido === numeroPedido ? mergePedidoEstado(pedido, result) : pedido
+          pedido.numero_pedido === numeroPedido ? nextRoutePedido : pedido
         )
       )
       setLocalPedidosEnCurso((currentPedidos) => [
         ...currentPedidos.filter((pedido) => pedido.numero_pedido !== numeroPedido),
         nextRoutePedido
       ])
-      setSelectedPedido((current) =>
-        current?.numero_pedido === numeroPedido
-          ? mergePedidoEstado(current, result)
-          : current
-      )
       setRoutePedido(nextRoutePedido)
       setSelectedPedido(null)
     } catch (err) {
+      if (handleSessionExpired(err)) return
+
       setAssignError(err instanceof Error ? err.message : 'No fue posible iniciar la entrega')
     } finally {
       setStartingPedido(null)
     }
   }
 
-  const handleMarcarEntregado = async (numeroPedido: number | null) => {
+  useEffect(() => {
+    return () => {
+      if (proofPhotoUrl) URL.revokeObjectURL(proofPhotoUrl)
+    }
+  }, [proofPhotoUrl])
+
+  const handleMarcarEntregado = async (numeroPedido: number | null, evidence: DeliveryEvidence) => {
     if (!numeroPedido) {
       setAssignError('Este pedido no tiene número válido para marcar entrega')
       return false
@@ -1489,7 +1743,7 @@ function AvailableOrdersScreen({
     setAssignSuccess(null)
 
     try {
-      const result = await marcarPedidoEntregado(session.access_token, numeroPedido, activeSucursalId)
+      const result = await marcarPedidoEntregado(session.access_token, numeroPedido, evidence, activeSucursalId)
       const nextEstado = result?.estado || 'entregado'
       const deliveredResult = {
         ...result,
@@ -1515,6 +1769,8 @@ function AvailableOrdersScreen({
       )
       return true
     } catch (err) {
+      if (handleSessionExpired(err)) return false
+
       setAssignError(err instanceof Error ? err.message : 'No fue posible marcar el pedido como entregado')
       return false
     } finally {
@@ -1523,9 +1779,17 @@ function AvailableOrdersScreen({
   }
 
   const openDeliveryProof = (pedido: PedidoDisponible) => {
+    if (normalizedDeliveryStatus(pedido.estado_entrega) !== 'en_ruta') {
+      setAssignError('Debes iniciar la entrega antes de confirmarla')
+      return
+    }
+    setAssignError(null)
     setProofPedido(pedido)
-    setProofPhotoUrl(pedido.imagen_arreglo || pedido.imagenes_arreglo?.[0] || APP_LOGO_URL)
+    setProofPhotoUrl(null)
+    setProofPhotoFile(null)
     setProofRecipientName('')
+    setProofRecipientDocument('')
+    setProofObservations('')
     setHasProofSignature(false)
   }
 
@@ -1533,6 +1797,13 @@ function AvailableOrdersScreen({
     const file = event.target.files?.[0]
     if (!file) return
 
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setAssignError('La evidencia debe ser JPG, PNG o WEBP')
+      event.target.value = ''
+      return
+    }
+    setAssignError(null)
+    setProofPhotoFile(file)
     setProofPhotoUrl(URL.createObjectURL(file))
   }
 
@@ -1597,11 +1868,45 @@ function AvailableOrdersScreen({
   }
 
   const handleConfirmDeliveryProof = async () => {
-    if (!proofPedido) return
+    if (!proofPedido || proofSubmissionRef.current) return
+    if (normalizedDeliveryStatus(proofPedido.estado_entrega) !== 'en_ruta') {
+      setAssignError('El pedido debe estar en ruta para confirmar la entrega')
+      return
+    }
 
-    const wasDelivered = await handleMarcarEntregado(proofPedido.numero_pedido)
-    if (wasDelivered) {
-      setProofPedido(null)
+    proofSubmissionRef.current = true
+    setIsPreparingProof(true)
+    setAssignError(null)
+    try {
+      let firma: Blob | null = null
+      if (hasProofSignature) {
+        const canvas = proofSignatureCanvasRef.current
+        if (!canvas) throw new Error('No se pudo obtener la firma. Intenta nuevamente')
+        firma = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob((blob) => {
+            if (blob) resolve(blob)
+            else reject(new Error('No se pudo obtener la firma. Intenta nuevamente'))
+          }, 'image/png')
+        })
+      }
+      const wasDelivered = await handleMarcarEntregado(proofPedido.numero_pedido, {
+        foto: proofPhotoFile,
+        firma,
+        nombre: proofRecipientName.trim(),
+        documento: proofRecipientDocument.trim(),
+        observaciones: proofObservations.trim()
+      })
+      if (wasDelivered) {
+        setProofPedido(null)
+        setProofPhotoFile(null)
+        setProofPhotoUrl(null)
+        setHistorialRefreshKey((currentKey) => currentKey + 1)
+      }
+    } catch (err) {
+      setAssignError(err instanceof Error ? err.message : 'No se pudo preparar la evidencia')
+    } finally {
+      proofSubmissionRef.current = false
+      setIsPreparingProof(false)
     }
   }
 
@@ -1610,13 +1915,21 @@ function AvailableOrdersScreen({
     setNovedadType(NOVEDAD_OPTIONS[0].value)
     setNovedadDescription('')
     setNovedadPhotoUrl(null)
+    setNovedadPhotoFile(null)
     setAssignError(null)
   }
 
   const handleNovedadPhotoChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setAssignError('La evidencia debe ser JPG, PNG o WEBP')
+      event.target.value = ''
+      return
+    }
 
+    setAssignError(null)
+    setNovedadPhotoFile(file)
     setNovedadPhotoUrl(URL.createObjectURL(file))
   }
 
@@ -1632,19 +1945,19 @@ function AvailableOrdersScreen({
     setAssignSuccess(null)
 
     try {
-      const evidenciaFotoUrl = novedadPhotoUrl?.startsWith('http') ? novedadPhotoUrl : null
       const result = await reportarNovedadPedido(session.access_token, novedadPedido.numero_pedido, {
         tipo_novedad: novedadType,
         descripcion: novedadDescription.trim(),
-        evidencia_foto_url: evidenciaFotoUrl
+        foto: novedadPhotoFile
       })
+      const evidenciaFotoUrl = result?.evidencia_foto_url || result?.evidenciafotourl || null
       const nextPedido = mergePedidoEstado(novedadPedido, {
         ...result,
         estado: result?.estado || result?.estado_entrega || 'no_entregado',
         tipo_novedad: result?.tipo_novedad || novedadType,
         motivo_no_entregado: result?.motivo_no_entregado || result?.motivonoentregado || novedadTypeLabel(novedadType),
         descripcion_novedad: result?.descripcion_novedad || result?.descripcion || result?.observaciones || novedadDescription.trim(),
-        evidencia_foto_url: result?.evidencia_foto_url || result?.evidenciafotourl || evidenciaFotoUrl
+        evidencia_foto_url: evidenciaFotoUrl
       })
 
       setMisPedidos((currentPedidos) =>
@@ -1660,7 +1973,11 @@ function AvailableOrdersScreen({
       )
       setAssignSuccess(result?.mensaje || 'Novedad guardada correctamente')
       setNovedadPedido(null)
+      setNovedadPhotoFile(null)
+      setNovedadPhotoUrl(null)
     } catch (err) {
+      if (handleSessionExpired(err)) return
+
       setAssignError(err instanceof Error ? err.message : 'No fue posible guardar la novedad')
     } finally {
       setSavingNovedadPedido(null)
@@ -1700,6 +2017,8 @@ function AvailableOrdersScreen({
       setProfilePhotoPreviewUrl(null)
       setAssignSuccess(result?.mensaje || 'Foto de perfil actualizada')
     } catch (err) {
+      if (handleSessionExpired(err)) return
+
       setAssignError(err instanceof Error ? err.message : 'No fue posible actualizar la foto de perfil')
     } finally {
       setIsUploadingProfilePhoto(false)
@@ -2042,6 +2361,8 @@ function AvailableOrdersScreen({
         setHistorialRefreshKey((currentKey) => currentKey + 1)
       }
     } catch (err) {
+      if (handleSessionExpired(err)) return
+
       setAssignError(err instanceof Error ? err.message : 'No se pudo resolver la novedad')
     } finally {
       setSavingResolveNovedadId(null)
@@ -2857,7 +3178,6 @@ function AvailableOrdersScreen({
                   filteredHistorialPedidos.map((pedido) => {
                     const estadoFinal = normalizedHistorialStatus(pedido.estado_final)
                     const estadoLabel = HISTORIAL_ESTADO_LABEL[estadoFinal] || estadoFinal
-                    const evidenceUrl = pedido.evidencia_entrega_url || pedido.evidencia_firma_url
                     const detailText = pedido.novedad || pedido.observaciones
                     const scheduledDate = historialScheduledDate(pedido)
                     const deliveredDate = historialDeliveredDate(pedido)
@@ -2901,12 +3221,12 @@ function AvailableOrdersScreen({
                           <Phone size={12} />
                           {pedido.telefono_destinatario || 'Sin telefono'}
                         </div>
-                        {evidenceUrl ? (
+                        {pedido.numero_pedido != null ? (
                           <div className="history-actions">
-                            <a href={evidenceUrl} target="_blank" rel="noreferrer">
+                            <button type="button" onClick={() => setEvidencePedidoNumber(pedido.numero_pedido)}>
                               <Eye size={13} />
-                              Ver evidencia
-                            </a>
+                              Ver evidencias
+                            </button>
                           </div>
                         ) : null}
                       </article>
@@ -3337,11 +3657,16 @@ function AvailableOrdersScreen({
           </div>
         ) : null}
 
+        {evidencePedidoNumber !== null ? (
+          <DeliveryEvidenceModal key={evidencePedidoNumber} numeroPedido={evidencePedidoNumber}
+            token={session.access_token} onClose={() => setEvidencePedidoNumber(null)} />
+        ) : null}
+
         {proofPedido ? (
           <div className="proof-overlay" role="dialog" aria-modal="true" aria-label="Prueba de entrega">
             <section className="proof-view">
               <header className="proof-topbar">
-                <button type="button" aria-label="Volver" onClick={() => setProofPedido(null)}>
+                <button type="button" aria-label="Volver" disabled={isPreparingProof} onClick={() => setProofPedido(null)}>
                   <ArrowLeft size={21} />
                 </button>
                 <strong>Prueba de entrega</strong>
@@ -3362,15 +3687,16 @@ function AvailableOrdersScreen({
 
               <section className="proof-section">
                 <h2>Foto de entrega</h2>
-                <img
+                {proofPhotoUrl ? <img
                   className="proof-photo"
-                  src={proofPhotoUrl || proofPedido.imagen_arreglo || proofPedido.imagenes_arreglo?.[0] || APP_LOGO_URL}
+                  src={proofPhotoUrl}
                   alt="Foto de entrega"
-                />
+                /> : <p>Aún no has seleccionado una foto de entrega.</p>}
                 <input
                   ref={proofPhotoInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={isPreparingProof}
                   capture="environment"
                   className="sr-only"
                   onChange={handleProofPhotoChange}
@@ -3379,6 +3705,7 @@ function AvailableOrdersScreen({
                   type="button"
                   className="proof-link-action"
                   aria-label="Tomar foto de entrega con la camara"
+                  disabled={isPreparingProof}
                   onClick={() => proofPhotoInputRef.current?.click()}
                 >
                   <Camera size={16} />
@@ -3389,7 +3716,7 @@ function AvailableOrdersScreen({
               <section className="proof-section">
                 <div className="proof-section-heading">
                   <h2>Firma del recibido</h2>
-                  <button type="button" disabled={!hasProofSignature} onClick={handleClearProofSignature}>
+                  <button type="button" disabled={!hasProofSignature || isPreparingProof} onClick={handleClearProofSignature}>
                     Limpiar
                   </button>
                 </div>
@@ -3397,7 +3724,7 @@ function AvailableOrdersScreen({
                   <canvas
                     ref={proofSignatureCanvasRef}
                     aria-label="Espacio para firmar"
-                    onPointerDown={handleProofSignatureStart}
+                    onPointerDown={isPreparingProof ? undefined : handleProofSignatureStart}
                     onPointerMove={handleProofSignatureMove}
                     onPointerUp={handleProofSignatureEnd}
                     onPointerCancel={handleProofSignatureEnd}
@@ -3412,8 +3739,20 @@ function AvailableOrdersScreen({
                   type="text"
                   placeholder="Nombre de quien recibe"
                   value={proofRecipientName}
+                  disabled={isPreparingProof}
                   onChange={(event) => setProofRecipientName(event.target.value)}
                 />
+              </label>
+
+              <label className="proof-field">
+                <span>Documento de quien recibe (opcional)</span>
+                <input type="text" value={proofRecipientDocument} disabled={isPreparingProof}
+                  onChange={(event) => setProofRecipientDocument(event.target.value)} />
+              </label>
+              <label className="proof-field">
+                <span>Observaciones (opcional)</span>
+                <input type="text" value={proofObservations} disabled={isPreparingProof}
+                  onChange={(event) => setProofObservations(event.target.value)} />
               </label>
 
               {assignError ? <p className="status-message error-message">{assignError}</p> : null}
@@ -3421,10 +3760,10 @@ function AvailableOrdersScreen({
               <button
                 type="button"
                 className="proof-confirm-action"
-                disabled={deliveringPedido === proofPedido.numero_pedido}
+                disabled={isPreparingProof || deliveringPedido === proofPedido.numero_pedido}
                 onClick={handleConfirmDeliveryProof}
               >
-                {deliveringPedido === proofPedido.numero_pedido ? 'Confirmando...' : 'Confirmar entrega'}
+                {isPreparingProof || deliveringPedido === proofPedido.numero_pedido ? 'Confirmando...' : 'Confirmar entrega'}
               </button>
             </section>
           </div>
@@ -3501,7 +3840,7 @@ function AvailableOrdersScreen({
                 <input
                   ref={novedadPhotoInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   capture="environment"
                   className="sr-only"
                   onChange={handleNovedadPhotoChange}
@@ -3676,20 +4015,34 @@ function AvailableOrdersScreen({
 
 function App() {
   const [session, setSession] = useState<AuthSession | null>(() => loadSession())
+  const [loginMessage, setLoginMessage] = useState<string | null>(null)
 
   const logout = () => {
-    localStorage.removeItem(SESSION_KEY)
-    localStorage.removeItem(TENANT_KEY)
-    localStorage.removeItem(EMPRESA_ID_KEY)
-    localStorage.removeItem(SUCURSAL_ID_KEY)
-    localStorage.removeItem(TOKEN_KEY)
+    clearSavedSession()
+    setLoginMessage(null)
     setSession(null)
   }
 
+  const handleSessionExpired = () => {
+    clearSavedSession()
+    setLoginMessage(SESSION_EXPIRED_MESSAGE)
+    setSession(null)
+  }
+
+  const handleLogin = (nextSession: AuthSession) => {
+    setLoginMessage(null)
+    setSession(nextSession)
+  }
+
   return session ? (
-    <AvailableOrdersScreen session={session} onLogout={logout} onSessionUpdate={setSession} />
+    <AvailableOrdersScreen
+      session={session}
+      onLogout={logout}
+      onSessionExpired={handleSessionExpired}
+      onSessionUpdate={setSession}
+    />
   ) : (
-    <LoginScreen onLogin={setSession} />
+    <LoginScreen onLogin={handleLogin} initialMessage={loginMessage} />
   )
 }
 
