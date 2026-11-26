@@ -1,4 +1,4 @@
-import React, { FormEvent, useEffect, useRef, useState } from 'react'
+import React, { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import petalOpsLogoUrl from '../img/logo.png'
 import {
@@ -280,6 +280,44 @@ const RESOLVE_NOVEDAD_ACTIONS: {
   }
 ]
 
+function phoneHref(value?: string | null) {
+  const phone = String(value ?? '').trim().replace(/[\s().-]/g, '')
+  return /^\+?\d{7,15}$/.test(phone) ? `tel:${phone}` : undefined
+}
+
+function CallClient({ phone, className, showNumber = false, iconOnly = false }: {
+  phone?: string | null
+  className?: string
+  showNumber?: boolean
+  iconOnly?: boolean
+}) {
+  const href = phoneHref(phone)
+  if (!href) {
+    return <span className={className} aria-label="Sin teléfono disponible" title="Sin teléfono disponible"><Phone size={15} />{iconOnly ? null : 'Sin teléfono disponible'}</span>
+  }
+  return (
+    <a
+      className={className}
+      href={href}
+      aria-label={`Llamar al cliente: ${phone}`}
+      title={`Llamar al cliente: ${phone}`}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <Phone size={15} />
+      {iconOnly ? null : showNumber ? phone : 'Llamar al cliente'}
+    </a>
+  )
+}
+
+function useDebouncedSearch(value: string) {
+  const [query, setQuery] = useState(value)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQuery(value), 300)
+    return () => window.clearTimeout(timer)
+  }, [value])
+  return query
+}
+
 async function loginDomiciliario(usuario: string, password: string) {
   const abortController = new AbortController()
   const timeoutId = window.setTimeout(() => abortController.abort(), LOGIN_TIMEOUT_MS)
@@ -465,7 +503,8 @@ async function getPedidosHistorial(
   periodo: HistorialPeriodo,
   q: string,
   limit = 50,
-  offset = 0
+  offset = 0,
+  signal?: AbortSignal
 ) {
   const params = new URLSearchParams({
     periodo,
@@ -480,6 +519,7 @@ async function getPedidosHistorial(
 
   const response = await fetch(`${API_URL}/pedidos/historial?${params}`, {
     cache: 'no-store',
+    signal,
     headers: {
       Authorization: `Bearer ${token}`
     }
@@ -501,7 +541,8 @@ async function getNovedades(
   periodo: HistorialPeriodo,
   q: string,
   limit = 50,
-  offset = 0
+  offset = 0,
+  signal?: AbortSignal
 ) {
   const params = new URLSearchParams({
     estado,
@@ -516,6 +557,7 @@ async function getNovedades(
   }
 
   const response = await fetch(`${API_URL}/pedidos/novedades?${params}`, {
+    signal,
     headers: {
       Authorization: `Bearer ${token}`
     }
@@ -1326,6 +1368,9 @@ function AvailableOrdersScreen({
   const [selectedDate, setSelectedDate] = useState(todayInputValue)
   const [showAllDates, setShowAllDates] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm)
+  const debouncedHistorialSearchTerm = useDebouncedSearch(historialSearchTerm)
+  const debouncedNovedadesSearchTerm = useDebouncedSearch(novedadesSearchTerm)
   const [error, setError] = useState<string | null>(null)
   const [assignError, setAssignError] = useState<string | null>(null)
   const [assignSuccess, setAssignSuccess] = useState<string | null>(null)
@@ -1455,6 +1500,8 @@ function AvailableOrdersScreen({
     if (mainTab !== 'historial') return
 
     const abortLoad = { current: false }
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 20000)
 
     const loadHistorial = async () => {
       setIsLoadingHistorial(true)
@@ -1464,21 +1511,24 @@ function AvailableOrdersScreen({
         const nextHistorial = await getPedidosHistorial(
           session.access_token,
           historialPeriodo,
-          historialSearchTerm,
+          debouncedHistorialSearchTerm,
           50,
-          0
+          0,
+          controller.signal
         )
 
         if (!abortLoad.current) {
           setHistorialPedidos(nextHistorial)
         }
       } catch (err) {
+        if (abortLoad.current) return
         if (handleSessionExpired(err)) return
 
         if (!abortLoad.current) {
-          setHistorialError(err instanceof Error ? err.message : 'No se pudo cargar el historial')
+          setHistorialError(controller.signal.aborted ? 'La consulta tardo demasiado. Intenta nuevamente.' : err instanceof Error ? err.message : 'No se pudo cargar el historial')
         }
       } finally {
+        window.clearTimeout(timeout)
         if (!abortLoad.current) {
           setIsLoadingHistorial(false)
         }
@@ -1489,13 +1539,17 @@ function AvailableOrdersScreen({
 
     return () => {
       abortLoad.current = true
+      window.clearTimeout(timeout)
+      controller.abort()
     }
-  }, [mainTab, session.access_token, historialPeriodo, historialSearchTerm, historialRefreshKey])
+  }, [mainTab, session.access_token, historialPeriodo, debouncedHistorialSearchTerm, historialRefreshKey])
 
   useEffect(() => {
     if (mainTab !== 'mapa') return
 
     const abortLoad = { current: false }
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 20000)
 
     const loadNovedades = async () => {
       setIsLoadingNovedades(true)
@@ -1506,21 +1560,24 @@ function AvailableOrdersScreen({
           session.access_token,
           novedadesEstado,
           novedadesPeriodo,
-          novedadesSearchTerm,
+          debouncedNovedadesSearchTerm,
           50,
-          0
+          0,
+          controller.signal
         )
 
         if (!abortLoad.current) {
           setNovedades(nextNovedades)
         }
       } catch (err) {
+        if (abortLoad.current) return
         if (handleSessionExpired(err)) return
 
         if (!abortLoad.current) {
-          setNovedadesError(err instanceof Error ? err.message : 'No se pudieron cargar las novedades')
+          setNovedadesError(controller.signal.aborted ? 'La consulta tardo demasiado. Intenta nuevamente.' : err instanceof Error ? err.message : 'No se pudieron cargar las novedades')
         }
       } finally {
+        window.clearTimeout(timeout)
         if (!abortLoad.current) {
           setIsLoadingNovedades(false)
         }
@@ -1531,8 +1588,10 @@ function AvailableOrdersScreen({
 
     return () => {
       abortLoad.current = true
+      window.clearTimeout(timeout)
+      controller.abort()
     }
-  }, [mainTab, session.access_token, novedadesEstado, novedadesPeriodo, novedadesSearchTerm, novedadesRefreshKey])
+  }, [mainTab, session.access_token, novedadesEstado, novedadesPeriodo, debouncedNovedadesSearchTerm, novedadesRefreshKey])
 
   useEffect(() => {
     const canvas = proofSignatureCanvasRef.current
@@ -2028,16 +2087,16 @@ function AvailableOrdersScreen({
 
   const safePedidos = Array.isArray(pedidos) ? pedidos : []
   const safeMisPedidos = Array.isArray(misPedidos) ? misPedidos : []
-  const disponiblesPorFecha = showAllDates
+  const disponiblesPorFecha = useMemo(() => showAllDates
     ? safePedidos
-    : safePedidos.filter((pedido) => dateOnly(pedido.fecha_entrega) === selectedDate)
-  const misPedidosPorFecha = showAllDates
+    : safePedidos.filter((pedido) => dateOnly(pedido.fecha_entrega) === selectedDate), [pedidos, showAllDates, selectedDate])
+  const misPedidosPorFecha = useMemo(() => showAllDates
     ? safeMisPedidos
-    : safeMisPedidos.filter((pedido) => dateOnly(pedido.fecha_entrega) === selectedDate)
+    : safeMisPedidos.filter((pedido) => dateOnly(pedido.fecha_entrega) === selectedDate), [misPedidos, showAllDates, selectedDate])
 
   useEffect(() => {
     const visibleKeys = (showAllDates
-      ? safeMisPedidos
+      ? [...safeMisPedidos]
       : safeMisPedidos.filter((pedido) => dateOnly(pedido.fecha_entrega) === selectedDate)
     )
       .sort((firstPedido, secondPedido) => {
@@ -2096,50 +2155,57 @@ function AvailableOrdersScreen({
     new Set([...safePedidos, ...safeMisPedidos].map((pedido) => dateOnly(pedido.fecha_entrega)).filter(Boolean))
   ).sort()
   const firstAvailableDate = availableDates[0]
-  const pedidosFiltradosPorKpi = pedidosVisiblesPorFecha.filter((pedido) => {
-    if (!ordersKpiFilter) return true
-    if (ordersKpiFilter === 'disponibles') return activeTab === 'disponibles'
+  const orderedPedidos = useMemo(() => {
+    const pedidosVisiblesPorFecha = activeTab === 'disponibles'
+      ? disponiblesPorFecha
+      : misPedidosPorFecha.filter((pedido) => normalizedDeliveryStatus(pedido.estado_entrega) !== 'entregado')
+    const term = debouncedSearchTerm.trim().toLowerCase()
+    const routePositions = new Map(routeOrder.map((key, index) => [key, index]))
+    const pedidosFiltradosPorKpi = pedidosVisiblesPorFecha.filter((pedido) => {
+      if (!ordersKpiFilter) return true
+      if (ordersKpiFilter === 'disponibles') return activeTab === 'disponibles'
 
-    const status = normalizedDeliveryStatus(pedido.estado_entrega)
-    if (ordersKpiFilter === 'asignados') return status === 'pendiente' || status === 'asignado'
-    if (ordersKpiFilter === 'en_ruta') return status === 'en_ruta'
-    if (ordersKpiFilter === 'entregados') return status === 'entregado'
+      const status = normalizedDeliveryStatus(pedido.estado_entrega)
+      if (ordersKpiFilter === 'asignados') return status === 'pendiente' || status === 'asignado'
+      if (ordersKpiFilter === 'en_ruta') return status === 'en_ruta'
+      if (ordersKpiFilter === 'entregados') return status === 'entregado'
 
-    return true
-  })
-  const filteredPedidos = pedidosFiltradosPorKpi.filter((pedido) => {
-    const term = searchTerm.trim().toLowerCase()
-    if (!term) return true
-
-    return [
-      pedido.numero_pedido,
-      pedido.destinatario,
-      pedido.telefono_destinatario,
-      pedido.arreglo,
-      pedido.direccion,
-      pedido.zona,
-      pedido.barrio,
-      pedido.hora_entrega,
-      pedido.fecha_entrega
-    ]
-      .map((value) => String(value ?? '').toLowerCase())
-      .some((value) => value.includes(term))
-  })
-  const orderedPedidos = activeTab === 'mis-pedidos'
-    ? [...filteredPedidos].sort((firstPedido, secondPedido) => {
-      const firstIndex = routeOrder.indexOf(pedidoRouteKey(firstPedido))
-      const secondIndex = routeOrder.indexOf(pedidoRouteKey(secondPedido))
-
-      if (firstIndex !== -1 || secondIndex !== -1) {
-        return (firstIndex === -1 ? Number.MAX_SAFE_INTEGER : firstIndex) - (secondIndex === -1 ? Number.MAX_SAFE_INTEGER : secondIndex)
-      }
-
-      const timeDifference = deliveryOrderValue(firstPedido) - deliveryOrderValue(secondPedido)
-      if (timeDifference !== 0) return timeDifference
-
-      return Number(firstPedido.numero_pedido ?? 0) - Number(secondPedido.numero_pedido ?? 0)
+      return true
     })
-    : filteredPedidos
+    const filteredPedidos = pedidosFiltradosPorKpi.filter((pedido) => {
+      if (!term) return true
+
+      return [
+        pedido.numero_pedido,
+        pedido.cliente,
+        pedido.destinatario,
+        pedido.telefono_destinatario,
+        pedido.arreglo,
+        pedido.direccion,
+        pedido.zona,
+        pedido.barrio,
+        pedido.hora_entrega,
+        pedido.fecha_entrega
+      ]
+        .map((value) => String(value ?? '').toLowerCase())
+        .some((value) => value.includes(term))
+    })
+    return activeTab === 'mis-pedidos'
+      ? [...filteredPedidos].sort((firstPedido, secondPedido) => {
+        const firstIndex = (routePositions.get(pedidoRouteKey(firstPedido)) ?? -1)
+        const secondIndex = (routePositions.get(pedidoRouteKey(secondPedido)) ?? -1)
+
+        if (firstIndex !== -1 || secondIndex !== -1) {
+          return (firstIndex === -1 ? Number.MAX_SAFE_INTEGER : firstIndex) - (secondIndex === -1 ? Number.MAX_SAFE_INTEGER : secondIndex)
+        }
+
+        const timeDifference = deliveryOrderValue(firstPedido) - deliveryOrderValue(secondPedido)
+        if (timeDifference !== 0) return timeDifference
+
+        return Number(firstPedido.numero_pedido ?? 0) - Number(secondPedido.numero_pedido ?? 0)
+      })
+      : filteredPedidos
+  }, [disponiblesPorFecha, misPedidosPorFecha, activeTab, ordersKpiFilter, debouncedSearchTerm, routeOrder])
   const selectedDateLabel = showAllDates ? 'Todas las fechas' : formatNaturalDate(selectedDate)
   const availableCountLabel = pluralizePedidos(disponiblesPorFecha.length, 'pedido disponible', 'pedidos disponibles')
   const routePickupLabel = `${assignedPedidos.length} Asignados`
@@ -2756,10 +2822,7 @@ function AvailableOrdersScreen({
                       Zona: {pedido.zona || 'N/A'} | Barrio: {pedido.barrio || 'Sin barrio'}
                     </p>
                     <div className={activeTab === 'mis-pedidos' ? 'order-actions assigned-order-actions-row' : 'order-actions'}>
-                      <span className="phone-chip">
-                        <Phone size={13} />
-                        {pedido.telefono_destinatario || 'Sin telefono'}
-                      </span>
+                      <CallClient phone={pedido.telefono_destinatario} className="phone-chip" showNumber />
                       {activeTab === 'disponibles' ? (
                         <button
                           type="button"
@@ -2990,12 +3053,9 @@ function AvailableOrdersScreen({
                             {resolvedLabel ? <span>Resuelta: {resolvedLabel}</span> : null}
                           </div>
                           <div className="novedad-actions">
-                            {novedad.puede_contactar_cliente ? (
+                            {novedad.puede_contactar_cliente && phoneHref(novedad.telefono_destinatario) ? (
                               <>
-                                <a href={`tel:${novedad.telefono_destinatario || ''}`}>
-                                  <Phone size={14} />
-                                  Llamar
-                                </a>
+                                <CallClient phone={novedad.telefono_destinatario} />
                                 <a href={`https://wa.me/${String(novedad.telefono_destinatario || '').replace(/\D/g, '')}`} target="_blank" rel="noreferrer">
                                   <MessageSquare size={14} />
                                   WhatsApp
@@ -3217,10 +3277,7 @@ function AvailableOrdersScreen({
                             <small>{pedido.hora_entregado || 'N/A'}</small>
                           </div>
                         </div>
-                        <div className="history-phone">
-                          <Phone size={12} />
-                          {pedido.telefono_destinatario || 'Sin telefono'}
-                        </div>
+                        <CallClient phone={pedido.telefono_destinatario} className="history-phone" showNumber />
                         {pedido.numero_pedido != null ? (
                           <div className="history-actions">
                             <button type="button" onClick={() => setEvidencePedidoNumber(pedido.numero_pedido)}>
@@ -3434,7 +3491,7 @@ function AvailableOrdersScreen({
                     <div>
                       <span>Cliente</span>
                       <strong>{selectedPedido.destinatario || 'Sin destinatario'}</strong>
-                      <small>{selectedPedido.telefono_destinatario || 'Sin teléfono'}</small>
+                      <CallClient phone={selectedPedido.telefono_destinatario} className="client-call" showNumber />
                     </div>
                   </article>
                   <article>
@@ -3487,9 +3544,7 @@ function AvailableOrdersScreen({
                   <span>{routePedido.arreglo || 'Arreglo sin especificar'}</span>
                   <small>{routePedido.destinatario || 'Cliente sin nombre'}</small>
                 </div>
-                <a href={`tel:${routePedido.telefono_destinatario || ''}`} aria-label="Llamar al cliente">
-                  <Phone size={19} />
-                </a>
+                <CallClient phone={routePedido.telefono_destinatario} iconOnly />
               </section>
 
               <section className="route-stats">
@@ -3549,10 +3604,7 @@ function AvailableOrdersScreen({
                     <Clipboard size={15} />
                     Copiar dirección
                   </button>
-                  <a href={`tel:${routePedido.telefono_destinatario || ''}`}>
-                    <Phone size={15} />
-                    Llamar al cliente
-                  </a>
+                  <CallClient phone={routePedido.telefono_destinatario} />
                   <a href={wazeUrl(routePedido.direccion)} target="_blank" rel="noreferrer">
                     <Navigation size={15} />
                     Abrir en Waze

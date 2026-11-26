@@ -3812,3 +3812,20 @@ button {
   font-weight: 950;
   box-shadow: 0 12px 22px rgb(246 47 130 / 0.22);
 }
+
+/* Telephone actions also work inside clickable order cards. */
+a.phone-chip, a.history-phone, .client-call {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.client-call {
+  color: #b91c64;
+  padding: 8px 0;
+}
+a.phone-chip:focus-visible, a.history-phone:focus-visible, .client-call:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
