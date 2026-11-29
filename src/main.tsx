@@ -1121,6 +1121,8 @@ function AvailableOrdersScreen({
   const [error, setError] = useState<string | null>(null)
   const [assignError, setAssignError] = useState<string | null>(null)
   const [assignSuccess, setAssignSuccess] = useState<string | null>(null)
+  const [selectedAssignments, setSelectedAssignments] = useState<number[]>([])
+  const assignmentLock = useRef(false)
   const [assigningPedido, setAssigningPedido] = useState<number | null>(null)
   const [returningPedido, setReturningPedido] = useState<number | null>(null)
   const [startingPedido, setStartingPedido] = useState<number | null>(null)
@@ -1334,52 +1336,68 @@ function AvailableOrdersScreen({
     }
   }, [proofPedido])
 
-  const handleAsignarme = async (numeroPedido: number | null) => {
+  useEffect(() => {
+    setSelectedAssignments([])
+  }, [activeSucursalId, activeEmpresaId, selectedDate, activeTab, searchTerm, showAllDates, ordersKpiFilter])
+
+  useEffect(() => {
+    setSelectedAssignments((current) => current.filter((id) => pedidos.some((pedido) => pedido.numero_pedido === id)))
+  }, [pedidos])
+
+  const handleAsignarme = async (selection: number | null | number[]) => {
+    if (assignmentLock.current) return
     if (isExternalDomiciliario) {
       setAssignError('Los pedidos para domiciliarios externos deben ser asignados por el administrador')
-      setActiveTab('mis-pedidos')
-      setOrdersKpiFilter(null)
       return
     }
-
-    if (!numeroPedido) {
-      setAssignError('Este pedido no tiene número válido para asignación')
-      return
-    }
-
-    setAssigningPedido(numeroPedido)
+    const ids = [...new Set((Array.isArray(selection) ? selection : [selection]).filter((id): id is number => id !== null && id > 0))]
+    if (!ids.length) return
+    assignmentLock.current = true
+    setAssigningPedido(ids[0])
     setAssignError(null)
     setAssignSuccess(null)
     setShowAssignRouteAction(false)
-
+    const failures: string[] = []
+    let assigned = 0
     try {
-      const result = await asignarmePedido(session.access_token, numeroPedido, activeSucursalId)
-      const pedidoAsignado = pedidos.find((pedido) => pedido.numero_pedido === numeroPedido)
+      for (const numeroPedido of ids) {
+        setAssigningPedido(numeroPedido)
+        try {
+          const result = await asignarmePedido(session.access_token, numeroPedido, activeSucursalId)
+          const pedidoAsignado = pedidos.find((pedido) => pedido.numero_pedido === numeroPedido)
 
-      if (pedidoAsignado) {
-        const nextPedido = {
-          ...mergePedidoEstado(pedidoAsignado, result),
-          numero_pedido: numeroPedido,
-          estado_entrega: result?.estado || result?.estado_entrega || 'asignado'
+          if (pedidoAsignado) {
+            const nextPedido = {
+              ...mergePedidoEstado(pedidoAsignado, result),
+              numero_pedido: numeroPedido,
+              estado_entrega: result?.estado || result?.estado_entrega || 'asignado'
+            }
+
+            setPedidos((currentPedidos) => currentPedidos.filter((pedido) => pedido.numero_pedido !== numeroPedido))
+            setMisPedidos((currentPedidos) => [
+              ...currentPedidos.filter((pedido) => pedido.numero_pedido !== numeroPedido),
+              nextPedido
+            ])
+            setLocalPedidosEnCurso((currentPedidos) => [
+              ...currentPedidos.filter((pedido) => pedido.numero_pedido !== numeroPedido),
+              nextPedido
+            ])
+          }
+
+          assigned += 1
+          setSelectedAssignments((current) => current.filter((id) => id !== numeroPedido))
+        } catch (err) {
+          failures.push(`#${numeroPedido}: ${err instanceof Error ? err.message : 'No fue posible asignar el pedido'}`)
         }
-
-        setPedidos((currentPedidos) => currentPedidos.filter((pedido) => pedido.numero_pedido !== numeroPedido))
-        setMisPedidos((currentPedidos) => [
-          ...currentPedidos.filter((pedido) => pedido.numero_pedido !== numeroPedido),
-          nextPedido
-        ])
-        setLocalPedidosEnCurso((currentPedidos) => [
-          ...currentPedidos.filter((pedido) => pedido.numero_pedido !== numeroPedido),
-          nextPedido
-        ])
       }
-
-      setAssignSuccess(result?.mensaje || 'Pedido agregado a Mis entregas')
-      setShowAssignRouteAction(true)
+      if (assigned) {
+        setAssignSuccess(`${assigned} ${assigned === 1 ? 'pedido agregado' : 'pedidos agregados'} a Mis entregas`)
+        setShowAssignRouteAction(true)
+      }
+      if (failures.length) setAssignError(failures.join(' ? '))
       await loadOrders()
-    } catch (err) {
-      setAssignError(err instanceof Error ? err.message : 'No fue posible asignar el pedido')
     } finally {
+      assignmentLock.current = false
       setAssigningPedido(null)
     }
   }
@@ -2340,6 +2358,23 @@ function AvailableOrdersScreen({
           </div>
         ) : null}
 
+        {!isLoading && !error && activeTab === 'disponibles' && !isExternalDomiciliario && orderedPedidos.length > 0 ? (
+          <div className="bulk-assignment-bar" aria-busy={assigningPedido !== null}>
+            <label>
+              <input
+                type="checkbox"
+                disabled={assigningPedido !== null}
+                checked={orderedPedidos.some((pedido) => !!pedido.numero_pedido) && orderedPedidos.filter((pedido) => !!pedido.numero_pedido).every((pedido) => selectedAssignments.includes(pedido.numero_pedido!))}
+                onChange={(event) => setSelectedAssignments(event.target.checked ? orderedPedidos.map((pedido) => pedido.numero_pedido).filter((id): id is number => id !== null && id > 0) : [])}
+              />
+              Seleccionar visibles
+            </label>
+            <span aria-live="polite">{selectedAssignments.length} seleccionados</span>
+            <button type="button" disabled={!selectedAssignments.length || assigningPedido !== null} onClick={() => handleAsignarme(selectedAssignments)}>
+              {assigningPedido !== null ? 'Asignando...' : 'Asignarme seleccionados'}
+            </button>
+          </div>
+        ) : null}
         {!isLoading && !error ? (
           <div className="orders-list">
             {orderedPedidos.length ? (
@@ -2403,6 +2438,22 @@ function AvailableOrdersScreen({
                       <span className="not-delivered-watermark">No entregado</span>
                     ) : null}
                     <div className="order-topline">
+                      {activeTab === 'disponibles' && !isExternalDomiciliario ? (
+                        <label className="assignment-checkbox" onClick={(event) => event.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            aria-label={`Seleccionar pedido ${pedido.numero_pedido}`}
+                            disabled={!pedido.numero_pedido || assigningPedido !== null}
+                            checked={selectedAssignments.includes(pedido.numero_pedido!)}
+                            onChange={(event) => {
+                              const id = pedido.numero_pedido
+                              if (!id) return
+                              const checked = event.target.checked
+                              setSelectedAssignments((current) => checked ? [...new Set([...current, id])] : current.filter((value) => value !== id))
+                            }}
+                          />
+                        </label>
+                      ) : null}
                       <strong>#{pedido.numero_pedido}</strong>
                       {activeTab === 'mis-pedidos' ? (
                         <button
@@ -2442,7 +2493,7 @@ function AvailableOrdersScreen({
                       {activeTab === 'disponibles' ? (
                         <button
                           type="button"
-                          disabled={assigningPedido === pedido.numero_pedido}
+                          disabled={assigningPedido !== null || !pedido.numero_pedido}
                           onClick={(event) => {
                             event.stopPropagation()
                             handleAsignarme(pedido.numero_pedido)
