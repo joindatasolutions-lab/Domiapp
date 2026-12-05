@@ -397,12 +397,12 @@ function pedidosQueryParams(
   return params
 }
 
-async function getPedidosDisponibles(fechaEntrega: string, empresaId: number, sucursalId?: number | null) {
+async function getPedidosDisponibles(fechaEntrega: string, empresaId: number, sucursalId?: number | null, signal?: AbortSignal, onPage?: (pedidos: PedidoDisponible[]) => void) {
   const pedidos: PedidoDisponible[] = []
 
   for (let page = 0; page < PEDIDOS_MAX_PAGES; page += 1) {
     const params = pedidosQueryParams(fechaEntrega, empresaId, sucursalId, PEDIDOS_PAGE_SIZE, page * PEDIDOS_PAGE_SIZE)
-    const response = await fetch(`${API_URL}/pedidos/disponibles?${params}`)
+    const response = await fetch(`${API_URL}/pedidos/disponibles?${params}`, { signal })
 
     if (!response.ok) {
       throw new Error('No se pudieron cargar los pedidos disponibles')
@@ -411,6 +411,7 @@ async function getPedidosDisponibles(fechaEntrega: string, empresaId: number, su
     const data = await response.json()
     const pagePedidos = normalizePedidosResponse(data)
     pedidos.push(...pagePedidos)
+    onPage?.([...pedidos])
 
     if (pagePedidos.length < PEDIDOS_PAGE_SIZE) break
   }
@@ -418,21 +419,37 @@ async function getPedidosDisponibles(fechaEntrega: string, empresaId: number, su
   return pedidos
 }
 
-async function getPedidosAsignados(token: string, fechaEntrega: string, empresaId: number, sucursalId?: number | null) {
-  const params = pedidosQueryParams(fechaEntrega, empresaId, sucursalId)
-
-  const response = await fetch(`${API_URL}/pedidos/asignados?${params}`, {
-    headers: {
-      Authorization: `Bearer ${token}`
+async function getPedidosAsignados(token: string, fechaEntrega: string, empresaId: number, sucursalId?: number | null, signal?: AbortSignal, onPage?: (pedidos: PedidoDisponible[]) => void) {
+  const pedidos: PedidoDisponible[] = []
+  const pageSize = 25
+  for (let offset = 0; offset < PEDIDOS_PAGE_SIZE * PEDIDOS_MAX_PAGES; offset += pageSize) {
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) controller.abort()
+    const timeout = window.setTimeout(abort, 20000)
+    try {
+      const params = pedidosQueryParams(fechaEntrega, empresaId, sucursalId, pageSize, offset)
+      const response = await fetch(`${API_URL}/pedidos/asignados?${params}`, {
+        signal: controller.signal,
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      if (!response.ok) throw new Error('No se pudieron cargar tus pedidos')
+      const page = normalizePedidosResponse(await response.json())
+      pedidos.push(...page)
+      onPage?.([...pedidos])
+      if (page.length < pageSize) break
+    } catch (err) {
+      if (controller.signal.aborted && !signal?.aborted) {
+        throw new Error('El servidor está tardando demasiado en cargar tus entregas. Intenta nuevamente.')
+      }
+      throw err
+    } finally {
+      window.clearTimeout(timeout)
+      signal?.removeEventListener('abort', abort)
     }
-  })
-
-  if (!response.ok) {
-    throw new Error('No se pudieron cargar tus pedidos')
   }
-
-  const data = await response.json()
-  return normalizePedidosResponse(data)
+  return pedidos
 }
 
 async function getPedidosHistorial(
@@ -440,7 +457,8 @@ async function getPedidosHistorial(
   periodo: HistorialPeriodo,
   q: string,
   limit = 50,
-  offset = 0
+  offset = 0,
+  signal?: AbortSignal
 ) {
   const params = new URLSearchParams({
     periodo,
@@ -454,6 +472,7 @@ async function getPedidosHistorial(
   }
 
   const response = await fetch(`${API_URL}/pedidos/historial?${params}`, {
+    signal,
     headers: {
       Authorization: `Bearer ${token}`
     }
@@ -1118,7 +1137,9 @@ function AvailableOrdersScreen({
   const [selectedDate, setSelectedDate] = useState(todayInputValue)
   const [showAllDates, setShowAllDates] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
-  const [error, setError] = useState<string | null>(null)
+  const [availableError, setAvailableError] = useState<string | null>(null)
+  const [assignedError, setAssignedError] = useState<string | null>(null)
+  const error = activeTab === 'disponibles' ? availableError : assignedError
   const [assignError, setAssignError] = useState<string | null>(null)
   const [assignSuccess, setAssignSuccess] = useState<string | null>(null)
   const [selectedAssignments, setSelectedAssignments] = useState<number[]>([])
@@ -1151,7 +1172,10 @@ function AvailableOrdersScreen({
   const [showAssignRouteAction, setShowAssignRouteAction] = useState(false)
   const [routeOrder, setRouteOrder] = useState<string[]>([])
   const [dragState, setDragState] = useState<{ key: string; startY: number; currentY: number } | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
+  const [loadingAvailable, setLoadingAvailable] = useState(true)
+  const [loadingAssigned, setLoadingAssigned] = useState(true)
+  const isLoading = activeTab === 'disponibles' ? loadingAvailable : loadingAssigned
+  const ordersController = useRef<AbortController | null>(null)
   const [isLoadingHistorial, setIsLoadingHistorial] = useState(false)
   const [isLoadingNovedades, setIsLoadingNovedades] = useState(false)
   const [historialError, setHistorialError] = useState<string | null>(null)
@@ -1167,26 +1191,38 @@ function AvailableOrdersScreen({
   const activeSucursalId = session.domiciliario.sucursal_id
 
   const loadOrders = async (excludedPedidoNumbers: number[] = [], extraDisponibles: PedidoDisponible[] = []) => {
-    setIsLoading(true)
-    setError(null)
+    ordersController.current?.abort()
+    const controller = new AbortController()
+    ordersController.current = controller
+    const { signal } = controller
+    setLoadingAvailable(!isExternalDomiciliario)
+    setLoadingAssigned(true)
+    setAvailableError(null)
+    setAssignedError(null)
 
-    try {
-      const [disponibles, asignados, historialKpi] = await Promise.all([
-        isExternalDomiciliario
-          ? Promise.resolve([] as PedidoDisponible[])
-          : getPedidosDisponibles(selectedDate, activeEmpresaId, activeSucursalId),
-        getPedidosAsignados(session.access_token, selectedDate, activeEmpresaId, activeSucursalId),
-        getPedidosHistorial(session.access_token, 'mes', '', 200, 0).catch(() => [])
-      ])
-      const filteredAsignados = asignados.filter((pedido) =>
-        !excludedPedidoNumbers.includes(Number(pedido.numero_pedido))
-      )
+    const publishAvailable = (disponibles: PedidoDisponible[]) => {
+      if (signal.aborted) return
       const missingExtraDisponibles = extraDisponibles.filter((extraPedido) =>
         !disponibles.some((pedido) => pedido.numero_pedido === extraPedido.numero_pedido)
       )
-
       setPedidos(isExternalDomiciliario ? [] : [...disponibles, ...missingExtraDisponibles])
-      setKpiHistorialPedidos(historialKpi)
+      setLoadingAvailable(false)
+    }
+
+    const availableRequest = (isExternalDomiciliario
+      ? Promise.resolve([] as PedidoDisponible[])
+      : getPedidosDisponibles(selectedDate, activeEmpresaId, activeSucursalId, signal, publishAvailable)
+    ).then(publishAvailable).catch((err) => {
+      if (!signal.aborted) setAvailableError(err instanceof Error ? err.message : 'No fue posible cargar los pedidos disponibles')
+    }).finally(() => {
+      if (!signal.aborted) setLoadingAvailable(false)
+    })
+
+    const publishAssigned = (asignados: PedidoDisponible[]) => {
+      if (signal.aborted) return
+      const filteredAsignados = asignados.filter((pedido) =>
+        !excludedPedidoNumbers.includes(Number(pedido.numero_pedido))
+      )
       setMisPedidos((currentPedidos) => {
         const localActivePedidos = [...currentPedidos, ...localPedidosEnCurso].filter((pedido) => {
           const status = normalizedDeliveryStatus(pedido.estado_entrega)
@@ -1199,11 +1235,22 @@ function AvailableOrdersScreen({
 
         return [...filteredAsignados, ...missingActivePedidos]
       })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'No fue posible cargar los pedidos')
-    } finally {
-      setIsLoading(false)
+      setLoadingAssigned(false)
     }
+    const assignedRequest = getPedidosAsignados(session.access_token, selectedDate, activeEmpresaId, activeSucursalId, signal, publishAssigned).catch((err) => {
+      if (!signal.aborted) setAssignedError(err instanceof Error ? err.message : 'No fue posible cargar tus pedidos')
+    }).finally(() => {
+      if (!signal.aborted) setLoadingAssigned(false)
+    })
+
+    // Los indicadores se actualizan sin bloquear la lista ni las acciones.
+    void assignedRequest.then(() => {
+      if (signal.aborted) return
+      return getPedidosHistorial(session.access_token, 'mes', '', 200, 0, signal)
+    })
+      .then((historial) => { if (!signal.aborted && historial) setKpiHistorialPedidos(historial) })
+      .catch(() => {})
+    await Promise.all([availableRequest, assignedRequest])
   }
 
   useEffect(() => {
@@ -1215,6 +1262,7 @@ function AvailableOrdersScreen({
 
   useEffect(() => {
     loadOrders()
+    return () => ordersController.current?.abort()
   }, [session.access_token, selectedDate, activeEmpresaId, activeSucursalId, isExternalDomiciliario])
 
   useEffect(() => {
@@ -1402,23 +1450,41 @@ function AvailableOrdersScreen({
     }
   }
 
-  const handleDevolver = async (numeroPedido: number | null) => {
+  const handleDevolver = async (numeroPedido: number | null, novedad?: Novedad) => {
+    if (returningPedido !== null) return
     if (!numeroPedido) {
       setAssignError('Este pedido no tiene número válido para devolución')
       return
     }
+
+    if (!window.confirm(`¿Devolver el pedido #${numeroPedido} a disponibles? Saldrá de tus entregas y podrá asignarse nuevamente.`)) return
 
     setReturningPedido(numeroPedido)
     setAssignError(null)
     setAssignSuccess(null)
 
     try {
-      const result = await devolverPedido(session.access_token, numeroPedido, activeSucursalId)
       const pedidoDevuelto = misPedidos.find((pedido) => pedido.numero_pedido === numeroPedido)
+      let novedadAbierta = novedad
+      if (!novedadAbierta && normalizedDeliveryStatus(pedidoDevuelto?.estado_entrega || routePedido?.estado_entrega) === 'no_entregado') {
+        const abiertas = await getNovedades(session.access_token, 'abierta', 'todos', String(numeroPedido))
+        novedadAbierta = abiertas.find((item) => item.numero_pedido === numeroPedido && item.estado_novedad === 'abierta')
+        if (!novedadAbierta) throw new Error('No se encontró la novedad abierta de este pedido. Actualiza Novedades e intenta nuevamente.')
+      }
+      const result = novedadAbierta
+        ? await resolverNovedad(session.access_token, numeroPedido, novedadAbierta.id_novedad, activeSucursalId, {
+          solucion: 'Pedido devuelto a disponibles por el domiciliario',
+          nuevo_estado_pedido: 'pendiente'
+        })
+        : await devolverPedido(session.access_token, numeroPedido, activeSucursalId)
       const nextPedidoDisponible = pedidoDevuelto
         ? {
           ...pedidoDevuelto,
-          estado_entrega: result?.estado || result?.estado_entrega || 'pendiente',
+          estado_entrega: 'pendiente',
+          tipo_novedad: null,
+          motivo_no_entregado: null,
+          motivonoentregado: null,
+          descripcion_novedad: null,
           asignado_en: null,
           hora_asignado: null,
           fechaasignacion: null,
@@ -1431,6 +1497,8 @@ function AvailableOrdersScreen({
         : null
 
       setAssignSuccess(result?.mensaje || 'Pedido devuelto correctamente')
+      setNovedadesRefreshKey((current) => current + 1)
+      setHistorialRefreshKey((current) => current + 1)
       setMisPedidos((currentPedidos) =>
         currentPedidos.filter((pedido) => pedido.numero_pedido !== numeroPedido)
       )
@@ -2236,8 +2304,8 @@ function AvailableOrdersScreen({
             <>
               <span><CheckCircle2 size={17} /></span>
               <div>
-                <strong>Ruta al dia</strong>
-                <p>No tienes entregas pendientes en esta fecha.</p>
+                <strong>{loadingAssigned ? 'Cargando tu ruta' : assignedError ? 'No se pudo actualizar tu ruta' : 'Ruta al día'}</strong>
+                <p>{loadingAssigned ? 'Estamos consultando tus entregas.' : assignedError ? 'Reintenta la consulta para confirmar tus pedidos.' : 'No tienes entregas pendientes en esta fecha.'}</p>
               </div>
             </>
             )}
@@ -2352,7 +2420,7 @@ function AvailableOrdersScreen({
         {error ? (
           <div className="status-card">
             <p>{error}</p>
-            <button type="button" onClick={loadOrders}>
+            <button type="button" onClick={() => loadOrders()}>
               Reintentar
             </button>
           </div>
@@ -2375,7 +2443,7 @@ function AvailableOrdersScreen({
             </button>
           </div>
         ) : null}
-        {!isLoading && !error ? (
+        {(!isLoading && !error) || (activeTab === 'mis-pedidos' && orderedPedidos.length > 0) ? (
           <div className="orders-list">
             {orderedPedidos.length ? (
               orderedPedidos.map((pedido, pedidoIndex) => {
@@ -2426,6 +2494,8 @@ function AvailableOrdersScreen({
                       </strong>
                     ) : null}
                     <img
+                      loading="lazy"
+                      decoding="async"
                       src={pedido.imagen_arreglo || pedido.imagenes_arreglo?.[0] || APP_LOGO_URL}
                       alt={pedido.arreglo || `Pedido ${pedido.numero_pedido}`}
                     />
@@ -2505,6 +2575,13 @@ function AvailableOrdersScreen({
                       ) : (
                         <div className="assigned-actions">
                           <strong className="order-status">{statusLabel}</strong>
+                          {isOnWay || deliveryStatus === 'no_entregado' ? (
+                            <button type="button" className="return-action" disabled={returningPedido !== null || deliveringPedido !== null}
+                              onClick={(event) => { event.stopPropagation(); handleDevolver(pedido.numero_pedido) }}>
+                              <ArrowLeft size={15} />
+                              {returningPedido === pedido.numero_pedido ? 'Devolviendo...' : 'Devolver'}
+                            </button>
+                          ) : null}
                           {isAssigned ? (
                             <>
                               <button
@@ -2737,6 +2814,13 @@ function AvailableOrdersScreen({
                                 <Eye size={14} />
                                 Evidencia
                               </a>
+                            ) : null}
+                            {novedad.estado_novedad === 'abierta' ? (
+                              <button type="button" disabled={returningPedido !== null || savingResolveNovedadId !== null}
+                                onClick={() => handleDevolver(novedad.numero_pedido, novedad)}>
+                                <ArrowLeft size={14} />
+                                {returningPedido === novedad.numero_pedido ? 'Devolviendo...' : 'Devolver a disponibles'}
+                              </button>
                             ) : null}
                             {novedad.estado_novedad === 'abierta' ? (
                               <button type="button" onClick={() => openResolveNovedad(novedad)}>
@@ -3188,6 +3272,18 @@ function AvailableOrdersScreen({
                   {startingPedido === selectedPedido.numero_pedido ? 'Iniciando...' : 'Iniciar entrega'}
                 </button>
               ) : null}
+              {activeTab === 'mis-pedidos' && ['pendiente', 'asignado', 'en_ruta'].includes(normalizedDeliveryStatus(selectedPedido.estado_entrega)) ? (
+                <button
+                  type="button"
+                  className="report-issue-action"
+                  disabled={returningPedido !== null || startingPedido !== null}
+                  onClick={() => handleDevolver(selectedPedido.numero_pedido)}
+                >
+                  <ArrowLeft size={17} />
+                  {returningPedido === selectedPedido.numero_pedido ? 'Devolviendo...' : 'Devolver a disponibles'}
+                </button>
+              ) : null}
+              {assignError ? <p className="status-message error-message" role="alert">{assignError}</p> : null}
             </section>
           </div>
         ) : null}
@@ -3346,10 +3442,24 @@ function AvailableOrdersScreen({
                 </button>
               ) : null}
 
+              {['pendiente', 'asignado', 'en_ruta', 'no_entregado'].includes(normalizedDeliveryStatus(routePedido.estado_entrega)) ? (
+                <button
+                  type="button"
+                  className="report-issue-action"
+                  disabled={returningPedido !== null || deliveringPedido !== null}
+                  onClick={() => handleDevolver(routePedido.numero_pedido)}
+                >
+                  <ArrowLeft size={17} />
+                  {returningPedido === routePedido.numero_pedido ? 'Devolviendo...' : 'Devolver a disponibles'}
+                </button>
+              ) : null}
+              {assignError ? <p className="status-message error-message" role="alert">{assignError}</p> : null}
+
               <button
                 type="button"
                 className="complete-delivery-action"
                 disabled={
+                  returningPedido !== null ||
                   deliveringPedido === routePedido.numero_pedido ||
                   ['entregado', 'no_entregado'].includes(normalizedDeliveryStatus(routePedido.estado_entrega))
                 }
