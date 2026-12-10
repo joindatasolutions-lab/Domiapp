@@ -390,7 +390,7 @@ function pedidosQueryParams(
     params.set('sucursal_id', String(sucursalId))
   }
 
-  if (fechaEntrega !== todayInputValue()) {
+  if (fechaEntrega) {
     params.set('fecha', fechaEntrega)
   }
 
@@ -399,21 +399,31 @@ function pedidosQueryParams(
 
 async function getPedidosDisponibles(fechaEntrega: string, empresaId: number, sucursalId?: number | null, signal?: AbortSignal, onPage?: (pedidos: PedidoDisponible[]) => void) {
   const pedidos: PedidoDisponible[] = []
+  const pageSize = 25
 
-  for (let page = 0; page < PEDIDOS_MAX_PAGES; page += 1) {
-    const params = pedidosQueryParams(fechaEntrega, empresaId, sucursalId, PEDIDOS_PAGE_SIZE, page * PEDIDOS_PAGE_SIZE)
-    const response = await fetch(`${API_URL}/pedidos/disponibles?${params}`, { signal })
-
-    if (!response.ok) {
-      throw new Error('No se pudieron cargar los pedidos disponibles')
+  for (let offset = 0; offset < PEDIDOS_PAGE_SIZE * PEDIDOS_MAX_PAGES; offset += pageSize) {
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) controller.abort()
+    const timeout = window.setTimeout(abort, 20000)
+    try {
+      const params = pedidosQueryParams(fechaEntrega, empresaId, sucursalId, pageSize, offset)
+      const response = await fetch(`${API_URL}/pedidos/disponibles?${params}`, { signal: controller.signal })
+      if (!response.ok) throw new Error('No se pudieron cargar los pedidos disponibles')
+      const pagePedidos = normalizePedidosResponse(await response.json())
+      pedidos.push(...pagePedidos)
+      onPage?.([...pedidos])
+      if (pagePedidos.length < pageSize) break
+    } catch (err) {
+      if (controller.signal.aborted && !signal?.aborted) {
+        throw new Error('El servidor está tardando demasiado en cargar los pedidos disponibles. Intenta nuevamente.')
+      }
+      throw err
+    } finally {
+      window.clearTimeout(timeout)
+      signal?.removeEventListener('abort', abort)
     }
-
-    const data = await response.json()
-    const pagePedidos = normalizePedidosResponse(data)
-    pedidos.push(...pagePedidos)
-    onPage?.([...pedidos])
-
-    if (pagePedidos.length < PEDIDOS_PAGE_SIZE) break
   }
 
   return pedidos
@@ -458,7 +468,8 @@ async function getPedidosHistorial(
   q: string,
   limit = 50,
   offset = 0,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  fecha?: string
 ) {
   const params = new URLSearchParams({
     periodo,
@@ -466,6 +477,11 @@ async function getPedidosHistorial(
     offset: String(offset)
   })
   const searchValue = q.trim()
+
+  if (fecha) {
+    params.set('fecha_desde', fecha)
+    params.set('fecha_hasta', fecha)
+  }
 
   if (searchValue) {
     params.set('q', searchValue)
@@ -1116,7 +1132,6 @@ function AvailableOrdersScreen({
   const [pedidos, setPedidos] = useState<PedidoDisponible[]>([])
   const [misPedidos, setMisPedidos] = useState<PedidoDisponible[]>([])
   const [historialPedidos, setHistorialPedidos] = useState<PedidoHistorial[]>([])
-  const [kpiHistorialPedidos, setKpiHistorialPedidos] = useState<PedidoHistorial[]>([])
   const [novedades, setNovedades] = useState<Novedad[]>([])
   const [mainTab, setMainTab] = useState<'ordenes' | 'mapa' | 'historial' | 'perfil'>('ordenes')
   const [isMenuOpen, setIsMenuOpen] = useState(false)
@@ -1211,7 +1226,7 @@ function AvailableOrdersScreen({
 
     const availableRequest = (isExternalDomiciliario
       ? Promise.resolve([] as PedidoDisponible[])
-      : getPedidosDisponibles(selectedDate, activeEmpresaId, activeSucursalId, signal, publishAvailable)
+      : getPedidosDisponibles(showAllDates ? '' : selectedDate, activeEmpresaId, activeSucursalId, signal, publishAvailable)
     ).then(publishAvailable).catch((err) => {
       if (!signal.aborted) setAvailableError(err instanceof Error ? err.message : 'No fue posible cargar los pedidos disponibles')
     }).finally(() => {
@@ -1237,19 +1252,13 @@ function AvailableOrdersScreen({
       })
       setLoadingAssigned(false)
     }
-    const assignedRequest = getPedidosAsignados(session.access_token, selectedDate, activeEmpresaId, activeSucursalId, signal, publishAssigned).catch((err) => {
+    const assignedRequest = getPedidosAsignados(session.access_token, showAllDates ? '' : selectedDate, activeEmpresaId, activeSucursalId, signal, publishAssigned).catch((err) => {
       if (!signal.aborted) setAssignedError(err instanceof Error ? err.message : 'No fue posible cargar tus pedidos')
     }).finally(() => {
       if (!signal.aborted) setLoadingAssigned(false)
     })
 
-    // Los indicadores se actualizan sin bloquear la lista ni las acciones.
-    void assignedRequest.then(() => {
-      if (signal.aborted) return
-      return getPedidosHistorial(session.access_token, 'mes', '', 200, 0, signal)
-    })
-      .then((historial) => { if (!signal.aborted && historial) setKpiHistorialPedidos(historial) })
-      .catch(() => {})
+    // El historial se consulta únicamente desde su pestaña, nunca al cargar pedidos.
     await Promise.all([availableRequest, assignedRequest])
   }
 
@@ -1263,7 +1272,7 @@ function AvailableOrdersScreen({
   useEffect(() => {
     loadOrders()
     return () => ordersController.current?.abort()
-  }, [session.access_token, selectedDate, activeEmpresaId, activeSucursalId, isExternalDomiciliario])
+  }, [session.access_token, selectedDate, showAllDates, activeEmpresaId, activeSucursalId, isExternalDomiciliario])
 
   useEffect(() => {
     if (!assignSuccess) return
@@ -1278,7 +1287,10 @@ function AvailableOrdersScreen({
   useEffect(() => {
     if (mainTab !== 'historial') return
 
-    const abortLoad = { current: false }
+    const controller = new AbortController()
+    const { signal } = controller
+    setIsLoadingHistorial(true)
+    setHistorialError(null)
 
     const loadHistorial = async () => {
       setIsLoadingHistorial(true)
@@ -1287,32 +1299,35 @@ function AvailableOrdersScreen({
       try {
         const nextHistorial = await getPedidosHistorial(
           session.access_token,
-          historialPeriodo,
+          historialDateFilter ? 'todos' : historialPeriodo,
           historialSearchTerm,
           50,
-          0
+          0,
+          signal,
+          historialDateFilter || undefined
         )
 
-        if (!abortLoad.current) {
+        if (!signal.aborted) {
           setHistorialPedidos(nextHistorial)
         }
       } catch (err) {
-        if (!abortLoad.current) {
+        if (!signal.aborted) {
           setHistorialError(err instanceof Error ? err.message : 'No se pudo cargar el historial')
         }
       } finally {
-        if (!abortLoad.current) {
+        if (!signal.aborted) {
           setIsLoadingHistorial(false)
         }
       }
     }
 
-    loadHistorial()
+    const timeoutId = window.setTimeout(loadHistorial, historialSearchTerm.trim() ? 300 : 0)
 
     return () => {
-      abortLoad.current = true
+      window.clearTimeout(timeoutId)
+      controller.abort()
     }
-  }, [mainTab, session.access_token, historialPeriodo, historialSearchTerm, historialRefreshKey])
+  }, [mainTab, session.access_token, historialPeriodo, historialSearchTerm, historialDateFilter, historialRefreshKey])
 
   useEffect(() => {
     if (mainTab !== 'mapa') return
@@ -1832,15 +1847,6 @@ function AvailableOrdersScreen({
   const enCaminoPedidos = misPedidosPorFecha.filter((pedido) => {
     return normalizedDeliveryStatus(pedido.estado_entrega) === 'en_ruta'
   })
-  const entregadosPedidos = misPedidosPorFecha.filter((pedido) => {
-    return normalizedDeliveryStatus(pedido.estado_entrega) === 'entregado'
-  })
-  const entregadosHistorialPedidos = kpiHistorialPedidos.filter((pedido) => {
-    const matchesDate = showAllDates || dateOnly(pedido.fecha_entrega) === selectedDate
-
-    return matchesDate && normalizedDeliveryStatus(pedido.estado_final) === 'entregado'
-  })
-  const entregadosKpiCount = entregadosHistorialPedidos.length
   const pedidosVisiblesPorFecha = activeTab === 'disponibles'
     ? disponiblesPorFecha
     : misPedidosPorFecha.filter((pedido) => normalizedDeliveryStatus(pedido.estado_entrega) !== 'entregado')
@@ -1911,7 +1917,7 @@ function AvailableOrdersScreen({
   const availableCountLabel = pluralizePedidos(disponiblesPorFecha.length, 'pedido disponible', 'pedidos disponibles')
   const routePickupLabel = `${assignedPedidos.length} Asignados`
   const routeOnWayLabel = `${enCaminoPedidos.length} En camino`
-  const routeDeliveredLabel = `${entregadosKpiCount} ${entregadosKpiCount === 1 ? 'Entregado' : 'Entregados'}`
+  const routeDeliveredLabel = 'Ver entregados'
   const nextRouteAction = enCaminoPedidos[0] || assignedPedidos[0] || null
   const ordersEmptyState = (() => {
     if (searchTerm.trim()) {
@@ -1943,9 +1949,7 @@ function AvailableOrdersScreen({
 
     if (ordersKpiFilter === 'entregados') {
       return {
-        title: entregadosKpiCount === 1
-          ? '1 entrega confirmada'
-          : `${entregadosKpiCount} entregas confirmadas`,
+        title: 'Consulta tus entregas confirmadas',
         message: 'Las entregas completadas salen de tu ruta y quedan guardadas en el historial.',
         actionLabel: 'Ver historial',
         action: () => {
@@ -2193,8 +2197,8 @@ function AvailableOrdersScreen({
                       <span>Asignados</span>
                     </article>
                     <article>
-                      <strong>{entregadosKpiCount}</strong>
-                      <span>Entregados</span>
+                      <strong>—</strong>
+                      <span>Entregados en historial</span>
                     </article>
                     <article>
                       <strong>{noEntregadosPedidos.length}</strong>
@@ -2345,6 +2349,7 @@ function AvailableOrdersScreen({
               aria-label="Fecha de entrega"
               value={selectedDate}
               onChange={(event) => {
+                if (!event.target.value) return
                 setSelectedDate(event.target.value)
                 setShowAllDates(false)
               }}
@@ -2443,7 +2448,7 @@ function AvailableOrdersScreen({
             </button>
           </div>
         ) : null}
-        {(!isLoading && !error) || (activeTab === 'mis-pedidos' && orderedPedidos.length > 0) ? (
+        {(!isLoading && !error) || orderedPedidos.length > 0 ? (
           <div className="orders-list">
             {orderedPedidos.length ? (
               orderedPedidos.map((pedido, pedidoIndex) => {
@@ -3161,8 +3166,8 @@ function AvailableOrdersScreen({
                   <span>Asignados</span>
                 </article>
                 <article>
-                  <strong>{entregadosKpiCount}</strong>
-                  <span>Entregados</span>
+                  <strong>—</strong>
+                  <span>Entregados en historial</span>
                 </article>
                 <article>
                   <strong>{noEntregadosPedidos.length}</strong>
