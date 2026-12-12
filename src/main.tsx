@@ -175,6 +175,10 @@ type PedidoHistorial = {
   }[]
   evidencia_entrega_url: string | null
   evidencia_firma_url: string | null
+  evidencia_foto_url?: string | null
+  evidenciafotourl?: string | null
+  firma_imagen_url?: string | null
+  firmaimagenurl?: string | null
   observaciones: string | null
 }
 
@@ -627,14 +631,14 @@ async function iniciarEntrega(token: string, numeroPedido: number, sucursalId?: 
   return data
 }
 
-async function marcarPedidoEntregado(token: string, numeroPedido: number, sucursalId?: number | null) {
+async function marcarPedidoEntregado(token: string, numeroPedido: number, sucursalId?: number | null, evidencia?: FormData) {
   const response = await fetch(`${API_URL}/pedidos/${numeroPedido}/entregar${sucursalQueryParam(sucursalId)}`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json'
+      ...(evidencia ? {} : { 'Content-Type': 'application/json' })
     },
-    body: JSON.stringify({})
+    body: evidencia || JSON.stringify({})
   })
 
   const data = await response.json().catch(() => null)
@@ -1167,6 +1171,8 @@ function AvailableOrdersScreen({
   const [routePedido, setRoutePedido] = useState<PedidoDisponible | null>(null)
   const [proofPedido, setProofPedido] = useState<PedidoDisponible | null>(null)
   const [proofPhotoUrl, setProofPhotoUrl] = useState<string | null>(null)
+  const [proofPhotoFile, setProofPhotoFile] = useState<File | null>(null)
+  const [isPreparingProof, setIsPreparingProof] = useState(false)
   const [proofRecipientName, setProofRecipientName] = useState('')
   const [hasProofSignature, setHasProofSignature] = useState(false)
   const [novedadPedido, setNovedadPedido] = useState<PedidoDisponible | null>(null)
@@ -1579,7 +1585,7 @@ function AvailableOrdersScreen({
     }
   }
 
-  const handleMarcarEntregado = async (numeroPedido: number | null) => {
+  const handleMarcarEntregado = async (numeroPedido: number | null, evidencia?: FormData) => {
     if (!numeroPedido) {
       setAssignError('Este pedido no tiene número válido para marcar entrega')
       return false
@@ -1590,7 +1596,8 @@ function AvailableOrdersScreen({
     setAssignSuccess(null)
 
     try {
-      const result = await marcarPedidoEntregado(session.access_token, numeroPedido, activeSucursalId)
+      const result = await marcarPedidoEntregado(session.access_token, numeroPedido, activeSucursalId, evidencia)
+      setHistorialRefreshKey((current) => current + 1)
       const nextEstado = result?.estado || 'entregado'
       const deliveredResult = {
         ...result,
@@ -1625,7 +1632,8 @@ function AvailableOrdersScreen({
 
   const openDeliveryProof = (pedido: PedidoDisponible) => {
     setProofPedido(pedido)
-    setProofPhotoUrl(pedido.imagen_arreglo || pedido.imagenes_arreglo?.[0] || APP_LOGO_URL)
+    setProofPhotoUrl(null)
+    setProofPhotoFile(null)
     setProofRecipientName('')
     setHasProofSignature(false)
   }
@@ -1634,6 +1642,7 @@ function AvailableOrdersScreen({
     const file = event.target.files?.[0]
     if (!file) return
 
+    setProofPhotoFile(file)
     setProofPhotoUrl(URL.createObjectURL(file))
   }
 
@@ -1698,11 +1707,26 @@ function AvailableOrdersScreen({
   }
 
   const handleConfirmDeliveryProof = async () => {
-    if (!proofPedido) return
-
-    const wasDelivered = await handleMarcarEntregado(proofPedido.numero_pedido)
-    if (wasDelivered) {
-      setProofPedido(null)
+    if (!proofPedido || isPreparingProof || deliveringPedido !== null) return
+    setIsPreparingProof(true)
+    setAssignError(null)
+    try {
+      const evidencia = new FormData()
+      if (proofPhotoFile) evidencia.append('foto', proofPhotoFile)
+      if (proofRecipientName.trim()) evidencia.append('firma_nombre', proofRecipientName.trim())
+      if (hasProofSignature) {
+        const canvas = proofSignatureCanvasRef.current
+        if (!canvas) throw new Error('No se pudo recuperar la firma. Intenta nuevamente.')
+        const firma = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+        if (!firma) throw new Error('No se pudo preparar la firma. Intenta nuevamente.')
+        evidencia.append('firma', firma, 'firma.png')
+      }
+      const wasDelivered = await handleMarcarEntregado(proofPedido.numero_pedido, evidencia)
+      if (wasDelivered) setProofPedido(null)
+    } catch (err) {
+      setAssignError(err instanceof Error ? err.message : 'No se pudieron preparar las evidencias')
+    } finally {
+      setIsPreparingProof(false)
     }
   }
 
@@ -2997,7 +3021,8 @@ function AvailableOrdersScreen({
                   filteredHistorialPedidos.map((pedido) => {
                     const estadoFinal = normalizedHistorialStatus(pedido.estado_final)
                     const estadoLabel = HISTORIAL_ESTADO_LABEL[estadoFinal] || estadoFinal
-                    const evidenceUrl = pedido.evidencia_entrega_url || pedido.evidencia_firma_url
+                    const evidenceUrl = pedido.evidencia_entrega_url || pedido.evidencia_foto_url || pedido.evidenciafotourl
+                    const signatureUrl = pedido.evidencia_firma_url || pedido.firma_imagen_url || pedido.firmaimagenurl
                     const detailText = pedido.novedad || pedido.observaciones
                     const scheduledDate = historialScheduledDate(pedido)
                     const deliveredDate = historialDeliveredDate(pedido)
@@ -3041,14 +3066,26 @@ function AvailableOrdersScreen({
                           <Phone size={12} />
                           {pedido.telefono_destinatario || 'Sin telefono'}
                         </div>
-                        {evidenceUrl ? (
-                          <div className="history-actions">
+                        <div className="history-actions">
+                          {evidenceUrl || signatureUrl ? (
+                            <details className="history-evidence">
+                              <summary><Eye size={13} /> Ver evidencias</summary>
+                          {evidenceUrl ? (
                             <a href={evidenceUrl} target="_blank" rel="noreferrer">
                               <Eye size={13} />
-                              Ver evidencia
+                              Ver foto
                             </a>
-                          </div>
-                        ) : null}
+                          ) : null}
+                          {signatureUrl ? (
+                            <a href={signatureUrl} target="_blank" rel="noreferrer">
+                              <Eye size={13} />
+                              Ver firma
+                            </a>
+                          ) : null}
+                            </details>
+                          ) : null}
+                          {!evidenceUrl && !signatureUrl ? <small>Sin evidencias registradas</small> : null}
+                        </div>
                       </article>
                     )
                   })
@@ -3587,10 +3624,10 @@ function AvailableOrdersScreen({
               <button
                 type="button"
                 className="proof-confirm-action"
-                disabled={deliveringPedido === proofPedido.numero_pedido}
+                disabled={isPreparingProof || deliveringPedido === proofPedido.numero_pedido}
                 onClick={handleConfirmDeliveryProof}
               >
-                {deliveringPedido === proofPedido.numero_pedido ? 'Confirmando...' : 'Confirmar entrega'}
+                {isPreparingProof || deliveringPedido === proofPedido.numero_pedido ? 'Confirmando...' : 'Confirmar entrega'}
               </button>
             </section>
           </div>
