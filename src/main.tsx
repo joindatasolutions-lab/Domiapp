@@ -1148,11 +1148,12 @@ function AvailableOrdersScreen({
   const [novedadesPeriodo, setNovedadesPeriodo] = useState<HistorialPeriodo>('hoy')
   const [novedadesSearchTerm, setNovedadesSearchTerm] = useState('')
   const [novedadesRefreshKey, setNovedadesRefreshKey] = useState(0)
-  const [historialPeriodo, setHistorialPeriodo] = useState<HistorialPeriodo>('mes')
+  const [historialPeriodo, setHistorialPeriodo] = useState<HistorialPeriodo>('semana')
   const [historialStatusFilter, setHistorialStatusFilter] = useState<HistorialStatusFilter>('todos')
   const [historialSearchTerm, setHistorialSearchTerm] = useState('')
   const [historialDateFilter, setHistorialDateFilter] = useState('')
   const [historialRefreshKey, setHistorialRefreshKey] = useState(0)
+  const historialCache = useRef(new Map<string, { pedidos: PedidoHistorial[]; loadedAt: number }>())
   const [selectedDate, setSelectedDate] = useState(todayInputValue)
   const [showAllDates, setShowAllDates] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
@@ -1291,7 +1292,24 @@ function AvailableOrdersScreen({
   }, [assignSuccess])
 
   useEffect(() => {
+    historialCache.current.clear()
+  }, [session.access_token, historialRefreshKey])
+
+  useEffect(() => {
     if (mainTab !== 'historial') return
+
+    const cacheKey = JSON.stringify([
+      historialDateFilter ? 'todos' : historialPeriodo,
+      historialSearchTerm.trim(),
+      historialDateFilter
+    ])
+    const cached = historialCache.current.get(cacheKey)
+    if (cached && Date.now() - cached.loadedAt < 30_000) {
+      setHistorialPedidos(cached.pedidos)
+      setHistorialError(null)
+      setIsLoadingHistorial(false)
+      return
+    }
 
     const controller = new AbortController()
     const { signal } = controller
@@ -1314,6 +1332,13 @@ function AvailableOrdersScreen({
         )
 
         if (!signal.aborted) {
+          // Bound memory while the user tries different searches and filters.
+          historialCache.current.delete(cacheKey)
+          if (historialCache.current.size >= 10) {
+            const oldestKey = historialCache.current.keys().next().value
+            if (oldestKey !== undefined) historialCache.current.delete(oldestKey)
+          }
+          historialCache.current.set(cacheKey, { pedidos: nextHistorial, loadedAt: Date.now() })
           setHistorialPedidos(nextHistorial)
         }
       } catch (err) {
@@ -3031,6 +3056,8 @@ function AvailableOrdersScreen({
                     return (
                       <article key={pedido.numero_pedido ?? `${pedido.destinatario}-${pedido.fecha_entrega}`} className="history-card">
                         <img
+                          loading="lazy"
+                          decoding="async"
                           src={pedido.imagen_arreglo || pedido.imagenes_arreglo?.[0] || APP_LOGO_URL}
                           alt={pedido.arreglo || `Pedido ${pedido.numero_pedido}`}
                         />
