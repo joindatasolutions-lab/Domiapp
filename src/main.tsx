@@ -179,6 +179,8 @@ type PedidoHistorial = {
   evidenciafotourl?: string | null
   firma_imagen_url?: string | null
   firmaimagenurl?: string | null
+  firma_nombre?: string | null
+  firmanombre?: string | null
   observaciones: string | null
 }
 
@@ -3047,7 +3049,7 @@ function AvailableOrdersScreen({
                     const estadoFinal = normalizedHistorialStatus(pedido.estado_final)
                     const estadoLabel = HISTORIAL_ESTADO_LABEL[estadoFinal] || estadoFinal
                     const evidenceUrl = pedido.evidencia_entrega_url || pedido.evidencia_foto_url || pedido.evidenciafotourl
-                    const signatureUrl = pedido.evidencia_firma_url || pedido.firma_imagen_url || pedido.firmaimagenurl
+                    const recipientName = pedido.firma_nombre?.trim() || pedido.firmanombre?.trim()
                     const detailText = pedido.novedad || pedido.observaciones
                     const scheduledDate = historialScheduledDate(pedido)
                     const deliveredDate = historialDeliveredDate(pedido)
@@ -3094,24 +3096,22 @@ function AvailableOrdersScreen({
                           {pedido.telefono_destinatario || 'Sin telefono'}
                         </div>
                         <div className="history-actions">
-                          {evidenceUrl || signatureUrl ? (
+                          {evidenceUrl || recipientName ? (
                             <details className="history-evidence">
                               <summary><Eye size={13} /> Ver evidencias</summary>
-                          {evidenceUrl ? (
-                            <a href={evidenceUrl} target="_blank" rel="noreferrer">
-                              <Eye size={13} />
-                              Ver foto
-                            </a>
-                          ) : null}
-                          {signatureUrl ? (
-                            <a href={signatureUrl} target="_blank" rel="noreferrer">
-                              <Eye size={13} />
-                              Ver firma
-                            </a>
-                          ) : null}
+                              <p className="history-evidence-recipient">
+                                <span>Recibido por</span>
+                                <strong>{recipientName || 'Nombre no registrado'}</strong>
+                              </p>
+                              {evidenceUrl ? (
+                                <a href={evidenceUrl} target="_blank" rel="noreferrer">
+                                  <Eye size={13} />
+                                  Ver foto
+                                </a>
+                              ) : null}
                             </details>
                           ) : null}
-                          {!evidenceUrl && !signatureUrl ? <small>Sin evidencias registradas</small> : null}
+                          {!evidenceUrl && !recipientName ? <small>Sin evidencias registradas</small> : null}
                         </div>
                       </article>
                     )
