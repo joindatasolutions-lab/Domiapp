@@ -2206,6 +2206,16 @@ button {
   display: none;
 }
 
+.history-evidence-recipient {
+  display: grid;
+  gap: 3px;
+  margin: 8px 0;
+  max-width: 180px;
+  font-size: 12px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
 .history-evidence[open] a {
   display: flex;
   justify-content: flex-end;
